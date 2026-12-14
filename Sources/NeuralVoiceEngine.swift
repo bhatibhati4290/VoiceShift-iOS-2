@@ -1,0 +1,39 @@
+import Foundation
+import CoreML
+
+// Experimental fixed-window model contract, not yet an LLVC streaming export.
+// Call on a serial worker, never on the real-time audio callback.
+final class NeuralVoiceEngine {
+    enum EngineError: Error { case missingModel, invalidShape, invalidOutput }
+    private let model: MLModel
+    let sampleCount: Int
+    let sampleRate = 16000
+
+    init(sampleCount: Int) throws {
+        guard sampleCount > 0 else { throw EngineError.invalidShape }
+        self.sampleCount = sampleCount
+        guard let url = Bundle.main.url(forResource: "VoiceModel", withExtension: "mlmodelc") else {
+            throw EngineError.missingModel
+        }
+        let config = MLModelConfiguration()
+        config.computeUnits = .all
+        model = try MLModel(contentsOf: url, configuration: config)
+    }
+
+    func convert(_ samples: [Float]) throws -> [Float] {
+        guard samples.count == sampleCount else { throw EngineError.invalidShape }
+        let input = try MLMultiArray(shape: [1, 1, NSNumber(value: sampleCount)], dataType: .float32)
+        for i in samples.indices { input[i] = NSNumber(value: samples[i].isFinite ? samples[i] : 0) }
+        let features = try MLDictionaryFeatureProvider(dictionary: ["audio": MLFeatureValue(multiArray: input)])
+        let prediction = try model.prediction(from: features)
+        guard let output = prediction.featureValue(for: "converted")?.multiArrayValue,
+              output.count == sampleCount else { throw EngineError.invalidOutput }
+        let result = (0..<sampleCount).map { output[$0].floatValue }
+        guard result.allSatisfy({ $0.isFinite }) else { throw EngineError.invalidOutput }
+        return result
+    }
+
+    func convertOrSilence(_ samples: [Float]) -> [Float] {
+        (try? convert(samples)) ?? Array(repeating: 0, count: sampleCount)
+    }
+}
