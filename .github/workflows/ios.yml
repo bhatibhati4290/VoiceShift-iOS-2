@@ -3,6 +3,13 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths:
+      - 'Sources/**'
+      - 'project.yml'
+      - '.github/workflows/ios.yml'
+concurrency:
+  group: prototype-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
