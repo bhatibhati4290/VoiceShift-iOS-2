@@ -11,10 +11,11 @@ assert cfg["data"]["sr"] == 16000
 net = Net(**cfg["model_params"]).eval()
 state = torch.load("llvc_models/models/checkpoints/llvc/G_500000.pth", map_location="cpu", weights_only=True)
 net.load_state_dict(state["model"])
-n = 16640
+n = 385 * 208  # 5 s plus 80 zero samples for LLVC alignment
 x, sr = sf.read(next(pathlib.Path("test_wavs").rglob("*.wav")), always_2d=True)
 x = resample_poly(x.mean(axis=1), 16000, sr)
-assert len(x) >= n
+assert len(x) > 0
+x = np.pad(x, (0, max(0, n-len(x))))
 start = max(0, min(len(x)-n, int(np.abs(x).argmax())-n//2))
 speech = torch.tensor(x[start:start+n], dtype=torch.float32).view(1,1,n)
 with torch.no_grad():
@@ -30,7 +31,7 @@ with torch.no_grad():
     for name in ("cached_convnet", "model"):
         source = pathlib.Path(name + ".py").read_text()
         if name == "model":
-            # Apply the decoder directly to all 80 chunks in this fixed window.
+            # Apply the decoder directly to all 385 chunks in this fixed window.
             start = source.index("            tgt = torch.zeros_like(tgt_ctx)")
             end = source.index("            tgt = tgt.reshape(B, T, C)", start)
             source = source[:start] + "            tgt, _, _ = tf_dec_layer(tgt_ctx, mem_ctx, self.chunk_size)\n" + source[end:]

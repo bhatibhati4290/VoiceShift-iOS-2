@@ -5,15 +5,57 @@ import AVFoundation
     var body: some Scene { WindowGroup { ContentView() } }
 }
 
-private let frames = 16640
+private let frames = 80000
+private let modelFrames = 385 * 208
+
+// One gain per take avoids pumping in pauses. Preserve headroom for plosives.
+private struct SpeechLevel {
+    let peak: Float
+    let active: Float
+    var db: Int { Int((20 * log10(max(peak, 0.00001))).rounded()) }
+
+    init(_ samples: [Float]) throws {
+        guard samples.count == frames, samples.allSatisfy({ $0.isFinite }) else {
+            throw ProbeError.invalidAudio
+        }
+        peak = samples.reduce(Float.zero) { max($0, abs($1)) }
+        var energies = [Float]()
+        for start in stride(from: 0, to: frames, by: 320) {
+            let sum = samples[start..<(start+320)].reduce(Float.zero) { $0 + $1 * $1 }
+            energies.append(sqrt(sum / 320))
+        }
+        energies.sort()
+        active = energies[energies.count * 9 / 10]
+        guard active.isFinite else { throw ProbeError.invalidAudio }
+    }
+
+    func gain(target: Float, limit: Float) -> Float {
+        min(limit, target / max(active, 0.00001), 0.89 / max(peak, 0.00001))
+    }
+}
+
+private func render(_ samples: [Float], input: SpeechLevel) throws -> ([Float], Int, Int) {
+    let gain = input.gain(target: 0.085, limit: 12)
+    let scaled = samples.map { $0 * gain }
+    let padded = scaled + [Float](repeating: 0, count: modelFrames - frames)
+    let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded)
+    let result = Array(converted.prefix(frames))
+    guard result != scaled, result != samples else { throw ProbeError.invalidAudio }
+    let output = try SpeechLevel(result)
+    guard output.active > 0.0001 else { throw ProbeError.invalidAudio }
+    let boost = output.gain(target: 0.14, limit: 16)
+    let playback = result.map { $0 * boost }
+    return (playback, output.db, try SpeechLevel(playback).db)
+}
 
 // The tap only copies channel zero. Resampling and inference happen after capture.
 private final class Clip {
     let pcm: AVAudioPCMBuffer
+    let complete = DispatchSemaphore(value: 0)
     init?(_ rate: Double) {
         guard rate > 0, rate <= 384000,
               let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(rate * 2))
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(rate * 5.05))
         else { return nil }
         pcm = buffer
     }
@@ -26,12 +68,13 @@ private final class Clip {
               let dst = pcm.floatChannelData?[0] else { return }
         dst.advanced(by: Int(pcm.frameLength)).update(from: src, count: Int(count))
         pcm.frameLength += count
+        if pcm.frameLength == pcm.frameCapacity { complete.signal() }
     }
 
     func window() throws -> [Float] {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
               let converter = AVAudioConverter(from: pcm.format, to: format),
-              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 33000)
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 83000)
         else { throw ProbeError.capture }
         var sent = false
         var error: NSError?
@@ -43,8 +86,7 @@ private final class Clip {
         }
         guard status != .error, output.frameLength >= UInt32(frames),
               let data = output.floatChannelData?[0] else { throw ProbeError.capture }
-        let offset = (Int(output.frameLength) - frames) / 2
-        return Array(UnsafeBufferPointer(start: data.advanced(by: offset), count: frames))
+        return Array(UnsafeBufferPointer(start: data, count: frames))
     }
 }
 
@@ -53,7 +95,10 @@ private enum ProbeError: Error { case capture, invalidAudio }
 @MainActor private final class Probe: ObservableObject {
     @Published var status = "Ready"
     @Published var busy = false
-    @Published var level: Float = 0
+    @Published var micDB: Int?
+    @Published var modelDB: Int?
+    @Published var playDB: Int?
+    @Published var route = ""
     @Published var preview: [Float]?
     private let session = AVAudioSession.sharedInstance()
     private var engine = AVAudioEngine()
@@ -76,7 +121,10 @@ private enum ProbeError: Error { case capture, invalidAudio }
         task?.cancel()
         closeAudio()
         busy = false
-        level = 0
+        micDB = nil
+        modelDB = nil
+        playDB = nil
+        route = ""
         preview = nil
         status = "Ready"
     }
@@ -92,8 +140,9 @@ private enum ProbeError: Error { case capture, invalidAudio }
             defer { if id == generation { closeAudio(); busy = false } }
             guard allowed else { status = "Allow microphone access in Settings."; return }
             do {
-                try session.setCategory(.record, mode: .measurement)
+                try session.setCategory(.record, mode: .default)
                 try session.setActive(true)
+                route = session.currentRoute.inputs.first?.portName ?? "Microphone"
                 let input = engine.inputNode
                 let format = input.outputFormat(forBus: 0)
                 guard format.channelCount > 0, !format.isInterleaved,
@@ -101,25 +150,30 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 input.installTap(onBus: 0, bufferSize: 1024, format: format, block: clip.tap())
                 tapped = true
                 try engine.start()
-                status = "Speak now for two seconds"
-                try await Task.sleep(for: .seconds(2))
-                guard id == generation else { return }
+                for tick in 0..<140 {
+                    if tick % 20 == 0 { status = tick < 100 ? "Speak now · \(5 - tick / 20) s" : "Finishing capture…" }
+                    try await Task.sleep(for: .milliseconds(50))
+                    guard id == generation else { return }
+                    if clip.complete.wait(timeout: .now()) == .success { break }
+                    if tick == 139 { throw ProbeError.capture }
+                }
                 closeAudio()
                 let samples = try clip.window()
-                level = samples.map { abs($0) }.max() ?? 0
-                guard level.isFinite, level > 0.001 else {
-                    status = "Signal too quiet. Try speaking closer."
+                let inputLevel = try SpeechLevel(samples)
+                micDB = inputLevel.db
+                guard inputLevel.active > 0.0005 else {
+                    status = "Very little sound detected. Check the selected microphone."
                     return
                 }
-                status = "Converting locally…"
+                status = "Converting five seconds locally…"
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try NeuralVoiceEngine(sampleCount: frames).convert(samples)
+                    try render(samples, input: inputLevel)
                 }.value
                 guard id == generation else { return }
-                guard result != samples, result.contains(where: { abs($0) > 0.0001 })
-                else { throw ProbeError.invalidAudio }
-                preview = result.map { min(1, max(-1, $0)) }
-                status = "Converted preview ready"
+                preview = result.0
+                modelDB = result.1
+                playDB = result.2
+                status = inputLevel.peak >= 0.99 ? "Ready · Input may be clipped. Speak more softly." : "Five-second preview ready"
             } catch NeuralVoiceEngine.EngineError.missingModel {
                 if id == generation { status = "Microphone works. No model installed." }
             } catch {
@@ -136,7 +190,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         busy = true
         let id = generation
         do {
-            try session.setCategory(.playback)
+            try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
             buffer.frameLength = UInt32(frames)
             preview.withUnsafeBufferPointer {
@@ -167,15 +221,23 @@ struct ContentView: View {
             List {
                 Section("Microphone test") {
                     Text(probe.status)
-                    ProgressView(value: min(probe.level, 1)) { Text("Peak input") }
-                    Button("Record 2 seconds") { probe.record() }.disabled(probe.busy)
+                    Button("Record 5 seconds") { probe.record() }.disabled(probe.busy)
                     if probe.preview != nil {
                         Button("Play converted clip") { probe.play() }.disabled(probe.busy)
                     }
                     Button("Stop and clear", role: .destructive) { probe.reset() }
                 }
+                if !probe.route.isEmpty {
+                    Section("Peak levels") {
+                        LabeledContent("Input", value: probe.route)
+                        if let mic = probe.micDB { LabeledContent("Microphone", value: "\(mic) dBFS") }
+                        if let model = probe.modelDB { LabeledContent("Model output", value: "\(model) dBFS") }
+                        if let play = probe.playDB { LabeledContent("Playback", value: "\(play) dBFS") }
+                        Text("Closer to 0 dBFS is louder. Use your normal speaking voice.").font(.footnote)
+                    }
+                }
                 Section("Local preview") {
-                    Text("Only the middle 1.04 seconds are tested. Audio stays in memory and clears when you leave the app. No call audio is routed.")
+                    Text("One fixed LLVC voice. Only converted audio plays. Audio stays in memory and clears when you leave the app. No call audio is routed.")
                 }
             }.navigationTitle("VoiceShift")
         }
