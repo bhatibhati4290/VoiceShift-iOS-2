@@ -5,11 +5,17 @@ on:
     paths:
       - '.github/workflows/openvoice.yml'
       - 'tools/export_openvoice.py'
+      - 'Sources/**'
+      - 'project.yml'
 permissions:
   contents: read
 jobs:
   export:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +41,9 @@ jobs:
             curl -fsSL --retry 2 "https://huggingface.co/myshell-ai/OpenVoiceV2/resolve/main/$file" -o "$file"
             shasum -a 256 "$file"
           done
+          echo "9dfff60350b8c63f2c664efd92a61b2516efb22671466960f0e5dfebd881fa47  converter/config.json" | shasum -a 256 -c -
+          echo "ad03d946757e95fe9e13239aa4b11071d98f22316f604f34b1a0b4bdf41cda48  base_speakers/ses/en-india.pth" | shasum -a 256 -c -
+          echo "0d092d4af0815a4bfbc6105b65621ab68dc4c61b2f55044d8a66968a34947c32  base_speakers/ses/en-us.pth" | shasum -a 256 -c -
           echo "9652c27e92b6b2a91632590ac9962ef7ae2b712e5c5b7f4c34ec55ee2b37ab9e  converter/checkpoint.pth" | shasum -a 256 -c -
       - name: Convert and test
         working-directory: ov
@@ -47,7 +56,33 @@ jobs:
           pip install 'numpy<2' scipy soundfile coremltools==8.3.0
           python -u export_openvoice.py
       - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
         with:
           name: OpenVoice-examples
           path: ov/*.wav
           if-no-files-found: error
+      - name: Build unsigned iPhone preview
+        if: runner.os == 'macOS'
+        run: |
+          set -eu
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project VoiceShift.xcodeproj -scheme VoiceShift -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/VoiceShift.app Payload/
+          app=Payload/VoiceShift.app
+          xcrun coremlcompiler compile ov/Tone.mlpackage "$app"
+          test -s "$app/Tone.mlmodelc/weights/weight.bin"
+          cp ov/LICENSE "$app/OpenVoice-LICENSE.txt"
+          for preset in India US; do
+            test "$(wc -c < "ov/$preset.f32")" -eq 441000
+            cp "ov/$preset.f32" "$app/"
+          done
+          zip -qr VoiceShift-V5-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: VoiceShift-V5
+          path: VoiceShift-V5-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7

@@ -13,8 +13,9 @@ import SwiftUI
     private var timeout: Task<Void, Never>?
     private var token = UUID()
     private var monitor: Task<Void, Never>?
-    let installed = AVSpeechSynthesisVoice.speechVoices().filter {
+    var installed: [AVSpeechSynthesisVoice] { AVSpeechSynthesisVoice.speechVoices().filter {
         !$0.voiceTraits.contains(.isPersonalVoice) && !$0.voiceTraits.contains(.isNoveltyVoice)
+    }
     }
     var choices: [AVSpeechSynthesisVoice] {
         let prefix = String(localeID.prefix(2)) + "-"
@@ -51,7 +52,7 @@ import SwiftUI
     func recognize(_ audio: [Float], completion: @escaping @MainActor (String) -> Void) {
         guard let engine = SFSpeechRecognizer(locale: Locale(identifier: localeID)),
               engine.supportsOnDeviceRecognition, engine.isAvailable,
-              let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+              let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
               let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(audio.count)),
               let data = pcm.floatChannelData?[0], !audio.isEmpty else {
             completion("Offline recognition unavailable. Try another language.")
@@ -118,6 +119,9 @@ struct ReaderSettings: View {
                 reader.clear()
                 reader.voiceID = ""
             }
+            if !reader.available() {
+                Text("Offline dictation is unavailable for this language. Use Direct to convert speech, or enter words below.").font(.footnote)
+            }
             if let selected = reader.selected {
                 Picker("Playback voice", selection: Binding(get: { reader.selected?.identifier ?? "" }, set: { reader.voiceID = $0 })) {
                     ForEach(reader.choices, id: \.identifier) { voice in
@@ -127,12 +131,13 @@ struct ReaderSettings: View {
                 Button("Listen to " + selected.name) {
                     reader.speak(reader.localeID == "hi-IN" ? "नमस्ते, आज आपका दिन कैसा रहा?" : "Hey, how was your day? I just got home.")
                 }
+                TextField(reader.localeID == "hi-IN" ? "हिंदी में लिखें" : "Enter or correct words", text: $reader.text, axis: .vertical)
+                    .autocorrectionDisabled()
                 if !reader.text.isEmpty {
-                    Text(reader.text)
                     Button("Play revoiced words") { reader.speak(reader.text) }
                 }
             } else {
-                Text("No matching voice installed. Choose another language.")
+                Text("No matching iPhone voice is installed. Direct can still convert your recording without a system voice.")
             }
             Text("Speech is recognized on this device and read aloud. Words and timing may change. Try an Enhanced or Premium voice if available.").font(.footnote)
         }.disabled(busy || reader.speaking)

@@ -5,8 +5,8 @@ import AVFoundation
     var body: some Scene { WindowGroup { ContentView() } }
 }
 
-private let frames = 80000
-private let modelFrames = 385 * 208
+private let frames = 110250
+private let modelFrames = 431 * 256
 
 // One gain per take avoids pumping in pauses. Preserve headroom for plosives.
 private struct SpeechLevel {
@@ -20,9 +20,9 @@ private struct SpeechLevel {
         }
         peak = samples.reduce(Float.zero) { max($0, abs($1)) }
         var energies = [Float]()
-        for start in stride(from: 0, to: frames, by: 320) {
-            let sum = samples[start..<(start+320)].reduce(Float.zero) { $0 + $1 * $1 }
-            energies.append(sqrt(sum / 320))
+        for start in stride(from: 0, to: frames, by: 441) {
+            let sum = samples[start..<(start+441)].reduce(Float.zero) { $0 + $1 * $1 }
+            energies.append(sqrt(sum / 441))
         }
         energies.sort()
         active = energies[energies.count * 9 / 10]
@@ -35,9 +35,9 @@ private struct SpeechLevel {
 }
 
 private enum Voice: String, CaseIterable {
-    case hfg = "VoiceHFG"
-    case original = "VoiceModel"
-    var title: String { self == .hfg ? "HFG" : "Classic" }
+    case india = "India"
+    case usa = "US"
+    var title: String { self == .india ? "India" : "US" }
 }
 
 private struct Take {
@@ -69,7 +69,7 @@ private struct Take {
 
 // 75 Hz high pass for handling noise. Keep the original peak for overload warnings.
 private func prepareSpeech(_ samples: [Float]) -> [Float] {
-    let a = Float(exp(-2.0 * Double.pi * 75.0 / 16000.0))
+    let a = Float(exp(-2.0 * Double.pi * 75.0 / 22050.0))
     var previous: Float = 0
     var filtered: Float = 0
     return samples.map { sample in
@@ -83,7 +83,7 @@ private func render(_ samples: [Float], input: SpeechLevel, voice: Voice) throws
     let gain = input.gain(target: 0.055, limit: 5)
     let scaled = samples.map { $0 * gain }
     let padded = scaled + [Float](repeating: 0, count: modelFrames - frames)
-    let converted = try NeuralVoiceEngine(sampleCount: modelFrames, resource: voice.rawValue).convert(padded)
+    let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded, alternate: voice == .usa)
     let result = Array(converted.prefix(frames))
     guard result != scaled, result != samples else { throw ProbeError.invalidAudio }
     return try Take(result)
@@ -113,9 +113,9 @@ private final class Clip {
     }
 
     func window() throws -> [Float] {
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
               let converter = AVAudioConverter(from: pcm.format, to: format),
-              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 83000)
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 114000)
         else { throw ProbeError.capture }
         var sent = false
         var error: NSError?
@@ -139,7 +139,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     @Published var status = "Ready"
     @Published var busy = false
     @Published var micDB: Int?
-    @Published var voice: Voice = .hfg
+    @Published var voice: Voice = .india
     @Published private var takes = [Voice: Take]()
     var preview: Take? { takes[voice] }
     @Published var route = ""
@@ -187,7 +187,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 guard id == generation else { return }
                 guard ok else { status = "Allow Speech Recognition in Settings or choose Direct."; return }
                 guard reader.available(), reader.selected != nil else {
-                    status = "Offline speech unavailable. Try English (US) or Direct."
+                    status = "Offline recognition or playback is unavailable for this language. Use Direct instead."
                     return
                 }
             }
@@ -260,7 +260,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         let take = example ? (try? Take.example(voice)) : preview
         guard let preview = take?.audio else { status = "Clip unavailable"; return }
         guard
-              let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+              let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(frames))
         else { return }
         busy = true
@@ -295,7 +295,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("VoiceShift · V4") {
+                Section("VoiceShift · V5") {
                     Picker("Method", selection: $probe.reading) {
                         Text("Direct").tag(false)
                         Text("Revoice").tag(true)
@@ -305,14 +305,14 @@ struct ContentView: View {
                 if probe.reading {
                     ReaderSettings(reader: probe.reader, busy: probe.busy)
                 } else {
-                Section("Voice comparison") {
-                    Picker("Model", selection: $probe.voice) {
+                Section("OpenVoice V2 · Stock voices") {
+                    Picker("Voice", selection: $probe.voice) {
                         ForEach(Voice.allCases, id: \.self) { option in
                             Text(option.title).tag(option)
                         }
                     }.pickerStyle(.segmented).disabled(probe.busy)
                     Button("Play " + probe.voice.title + " example") { probe.play(example: true) }.disabled(probe.busy)
-                    Text("The example was converted before installation. It bypasses your microphone and phone’s AI processor.").font(.footnote)
+                    Text("Speak Hindi or English directly. India and US are voice presets. The examples use prerecorded speech.").font(.footnote)
                 }
                 }
                 Section("Microphone test") {
@@ -334,7 +334,7 @@ struct ContentView: View {
                 }
                 if !probe.reading {
                 Section("Local preview") {
-                    Text("Switch models to compare the same take. Both target the same speaker. Only converted audio plays. Audio stays in memory and clears when you leave the app. No call audio is routed.")
+                    Text("Speak Hindi, English or a mix. No transcription is needed. The presets change vocal tone, not the language. Only converted audio plays. Audio stays in memory and clears when you leave the app. No call audio is routed.")
                 }
                 }
             }.navigationTitle("VoiceShift")

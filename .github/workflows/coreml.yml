@@ -1,12 +1,6 @@
 name: LLVC Core ML parity
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/coreml.yml'
-      - 'tools/export_llvc.py'
-      - 'Sources/**'
-      - 'project.yml'
 concurrency:
   group: neural-preview-${{ github.ref }}
   cancel-in-progress: true
@@ -64,30 +58,3 @@ jobs:
             python export_llvc.py --hfg
             python export_llvc.py
           fi
-      - name: Compile the validated model and package an unsigned test app
-        if: runner.os == 'macOS'
-        run: |
-          set -eu
-          brew install xcodegen
-          xcodegen generate
-          xcodebuild -project VoiceShift.xcodeproj -scheme VoiceShift -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/VoiceShift.app Payload/
-          app=Payload/VoiceShift.app
-          /usr/libexec/PlistBuddy -c 'Print :NSSpeechRecognitionUsageDescription' "$app/Info.plist"
-          for name in VoiceHFG VoiceModel; do
-            xcrun coremlcompiler compile "llvc/$name.mlpackage" "$app"
-            test -s "$app/$name.mlmodelc/weights/weight.bin"
-            test "$(wc -c < "llvc/$name.f32")" -eq 320000
-            cp "llvc/$name.f32" "$app/"
-          done
-          if cmp -s llvc/VoiceHFG.f32 llvc/VoiceModel.f32; then exit 1; fi
-          cp llvc/LICENSE "$app/LLVC-LICENSE.txt"
-          zip -qr VoiceShift-V4-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
-        with:
-          name: VoiceShift-V4
-          path: VoiceShift-V4-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 7
