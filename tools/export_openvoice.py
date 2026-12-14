@@ -64,18 +64,30 @@ with torch.no_grad():
     skip=sys.platform!="darwin"
     ml=ct.convert(traced,inputs=[ct.TensorType(name="audio",shape=audio.shape),ct.TensorType(name="style",shape=style.shape)],
                   outputs=[ct.TensorType(name="converted")],minimum_deployment_target=ct.target.iOS18,
-                  compute_precision=ct.precision.FLOAT32,compute_units=ct.ComputeUnit.CPU_ONLY,skip_model_load=skip)
+                  compute_precision=ct.precision.FLOAT32,compute_units=ct.ComputeUnit.CPU_ONLY,skip_model_load=True)
     for i,name in enumerate(["India","US"]):
         selector=style+i
         expected=model(audio,selector).numpy()
         assert np.isfinite(expected).all() and np.std(expected)>1e-5 and not np.allclose(expected,audio.numpy())
         if i: assert not np.allclose(expected,ref.numpy())
-        if not skip:
-            actual=ml.predict({"audio":audio.numpy(),"style":selector.numpy()})["converted"]
-            assert actual.shape==expected.shape and np.isfinite(actual).all()
-            error=np.linalg.norm(actual-expected)/np.linalg.norm(expected)
-            print("relative waveform error",name,error)
-            assert error < 0.02
+        np.savez(name+".npz",audio=audio.numpy(),style=selector.numpy(),expected=expected)
         expected.reshape(-1)[:110250].astype("<f4").tofile(name+".f32")
         sf.write(name+".wav",expected.reshape(-1)[:110250],22050)
     ml.save("Tone.mlpackage")
+
+if not skip:
+    # Core ML prediction and PyTorch execution must not share native thread state.
+    import subprocess
+    subprocess.run([sys.executable, "-c", """
+import numpy as np
+import coremltools as ct
+ml = ct.models.MLModel("Tone.mlpackage", compute_units=ct.ComputeUnit.CPU_ONLY)
+for name in ("India", "US"):
+    data = np.load(name+".npz")
+    expected = data["expected"]
+    actual = ml.predict({"audio":data["audio"],"style":data["style"]})["converted"]
+    assert actual.shape == expected.shape and np.isfinite(actual).all()
+    error = np.linalg.norm(actual-expected)/np.linalg.norm(expected)
+    print("relative waveform error",name,error,flush=True)
+    assert error < 0.02
+"""],check=True)
