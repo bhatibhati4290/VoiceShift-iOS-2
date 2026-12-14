@@ -48,7 +48,7 @@ private struct Take {
     init(_ result: [Float]) throws {
         let output = try SpeechLevel(result)
         guard output.active > 0.0001 else { throw ProbeError.invalidAudio }
-        let boost = output.gain(target: 0.14, limit: 16)
+        let boost = output.gain(target: 0.105, limit: 8)
         let playback = result.map { $0 * boost }
         audio = playback
         modelDB = output.db
@@ -67,8 +67,20 @@ private struct Take {
     }
 }
 
+// 75 Hz high pass for handling noise. Keep the original peak for overload warnings.
+private func prepareSpeech(_ samples: [Float]) -> [Float] {
+    let a = Float(exp(-2.0 * Double.pi * 75.0 / 16000.0))
+    var previous: Float = 0
+    var filtered: Float = 0
+    return samples.map { sample in
+        filtered = a * (filtered + sample - previous)
+        previous = sample
+        return filtered
+    }
+}
+
 private func render(_ samples: [Float], input: SpeechLevel, voice: Voice) throws -> Take {
-    let gain = input.gain(target: 0.085, limit: 12)
+    let gain = input.gain(target: 0.055, limit: 5)
     let scaled = samples.map { $0 * gain }
     let padded = scaled + [Float](repeating: 0, count: modelFrames - frames)
     let converted = try NeuralVoiceEngine(sampleCount: modelFrames, resource: voice.rawValue).convert(padded)
@@ -122,6 +134,8 @@ private final class Clip {
 private enum ProbeError: Error { case capture, invalidAudio }
 
 @MainActor private final class Probe: ObservableObject {
+    let reader = LocalReader()
+    @Published var reading = false
     @Published var status = "Ready"
     @Published var busy = false
     @Published var micDB: Int?
@@ -146,6 +160,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     }
 
     func reset() {
+        reader.clear()
         generation = UUID()
         task?.cancel()
         closeAudio()
@@ -166,6 +181,16 @@ private enum ProbeError: Error { case capture, invalidAudio }
             guard id == generation else { return }
             defer { if id == generation { closeAudio(); busy = false } }
             guard allowed else { status = "Allow microphone access in Settings."; return }
+            if reading {
+                status = "Checking offline speech access…"
+                let ok = await reader.authorize()
+                guard id == generation else { return }
+                guard ok else { status = "Allow Speech Recognition in Settings or choose Direct."; return }
+                guard reader.available(), reader.selected != nil else {
+                    status = "Offline speech unavailable. Try English (US) or Direct."
+                    return
+                }
+            }
             do {
                 try session.setCategory(.record, mode: .default)
                 try session.setActive(true)
@@ -185,11 +210,30 @@ private enum ProbeError: Error { case capture, invalidAudio }
                     if tick == 139 { throw ProbeError.capture }
                 }
                 closeAudio()
-                let samples = try clip.window()
+                let raw = try clip.window()
+                let rawLevel = try SpeechLevel(raw)
+                micDB = rawLevel.db
+                if raw.lazy.filter({ abs($0) >= 0.995 }).prefix(40).count == 40 {
+                    status = "Input overloaded. Move the phone farther away and record again."
+                    return
+                }
+                let samples = prepareSpeech(raw)
                 let inputLevel = try SpeechLevel(samples)
-                micDB = inputLevel.db
                 guard inputLevel.active > 0.0005 else {
                     status = "Very little sound detected. Check the selected microphone."
+                    return
+                }
+                if reading {
+                    status = "Recognizing on this iPhone…"
+                    let gain = inputLevel.gain(target: 0.065, limit: 5)
+                    reader.recognize(samples.map { $0 * gain }) { [weak self] message in
+                        guard let self, self.generation == id else { return }
+                        self.status = message
+                        self.busy = false
+                    }
+                    while busy && id == generation {
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
                     return
                 }
                 var rendered = [Voice: Take]()
@@ -202,7 +246,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                     rendered[option] = take
                 }
                 takes = rendered
-                status = inputLevel.peak >= 0.99 ? "Ready · Input may be clipped. Speak more softly." : "Both versions ready"
+                status = rawLevel.peak >= 0.99 ? "Ready · Input may be clipped. Speak more softly." : "Both versions ready"
             } catch NeuralVoiceEngine.EngineError.missingModel {
                 if id == generation { status = "Microphone works. No model installed." }
             } catch {
@@ -251,7 +295,17 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Voice comparison · V3") {
+                Section("VoiceShift · V4") {
+                    Picker("Method", selection: $probe.reading) {
+                        Text("Direct").tag(false)
+                        Text("Revoice").tag(true)
+                    }.pickerStyle(.segmented).disabled(probe.busy)
+                    .onChange(of: probe.reading) { _, _ in probe.reset() }
+                }
+                if probe.reading {
+                    ReaderSettings(reader: probe.reader, busy: probe.busy)
+                } else {
+                Section("Voice comparison") {
                     Picker("Model", selection: $probe.voice) {
                         ForEach(Voice.allCases, id: \.self) { option in
                             Text(option.title).tag(option)
@@ -259,6 +313,7 @@ struct ContentView: View {
                     }.pickerStyle(.segmented).disabled(probe.busy)
                     Button("Play " + probe.voice.title + " example") { probe.play(example: true) }.disabled(probe.busy)
                     Text("The example was converted before installation. It bypasses your microphone and phone’s AI processor.").font(.footnote)
+                }
                 }
                 Section("Microphone test") {
                     Text(probe.status)
@@ -277,8 +332,10 @@ struct ContentView: View {
                         Text("Closer to 0 dBFS is louder. Use your normal speaking voice.").font(.footnote)
                     }
                 }
+                if !probe.reading {
                 Section("Local preview") {
                     Text("Switch models to compare the same take. Both target the same speaker. Only converted audio plays. Audio stays in memory and clears when you leave the app. No call audio is routed.")
+                }
                 }
             }.navigationTitle("VoiceShift")
         }
