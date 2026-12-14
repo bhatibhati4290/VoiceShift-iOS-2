@@ -1,0 +1,15 @@
+name: VoiceShift
+options:
+  deploymentTarget:
+    iOS: "18.2"
+targets:
+  VoiceShift:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.prototype
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Test local microphone capture."
+        SWIFT_VERSION: "5.0"
