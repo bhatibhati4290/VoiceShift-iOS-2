@@ -16,18 +16,40 @@ jobs:
           python-version: '3.11'
       - name: Fetch upstream research implementation
         run: |
-          git clone --depth 1 https://github.com/KoeAI/LLVC.git llvc
-          git -C llvc rev-parse HEAD
+          git init llvc
+          revision=1627c5d358cf9bb2b92b0ccc513d8b36807c923d
+          git -C llvc fetch --depth=1 https://github.com/ishine/LLVC.git "$revision"
+          git -C llvc checkout --detach "$revision"
+      - name: Resolve only the LLVC checkpoint
+        working-directory: llvc
+        run: |
+          set -eu
+          file=models/checkpoints/llvc/G_500000.pth
+          mkdir -p "llvc_models/$(dirname "$file")"
+          curl -fsSL --retry 2 "https://huggingface.co/KoeAI/llvc/resolve/main/$file" -o "llvc_models/$file"
+          sha256sum "llvc_models/$file"
       - name: Install reference inference dependencies
         run: |
           pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
-          pip install 'numpy<2' scipy soundfile librosa huggingface_hub tensorboard torchmetrics
+          pip install 'numpy<2' scipy soundfile librosa 'huggingface_hub<1' tensorboard torchmetrics speechbrain==1.0.3 auraloss tqdm
       - name: Download upstream checkpoints and test streaming
         working-directory: llvc
         run: |
-          python download_models.py
+          export TORCH_FORCE_WEIGHTS_ONLY_LOAD=1
           python infer.py -s
-          find converted_out -type f -name '*.wav' | grep .
+          python - <<'PY'
+          import pathlib, numpy as np, soundfile as sf
+          inputs = list(pathlib.Path('test_wavs').rglob('*.wav'))
+          assert inputs
+          for path in inputs:
+              x, sr = sf.read(path)
+              y, rate = sf.read('converted_out/' + path.name)
+              assert rate == 16000 and y.ndim == 1 and len(y)
+              assert abs(len(y)/rate - len(x)/sr) < 0.05
+              assert np.isfinite(y).all() and np.std(y) > 1e-5
+              if sr == rate and x.shape == y.shape:
+                  assert not np.allclose(x, y, atol=1e-4)
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: llvc-reference-audio
