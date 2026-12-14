@@ -29,6 +29,11 @@ with torch.no_grad():
             return node
     for name in ("cached_convnet", "model"):
         source = pathlib.Path(name + ".py").read_text()
+        if name == "model":
+            # Apply the decoder directly to all 80 chunks in this fixed window.
+            start = source.index("            tgt = torch.zeros_like(tgt_ctx)")
+            end = source.index("            tgt = tgt.reshape(B, T, C)", start)
+            source = source[:start] + "            tgt, _, _ = tf_dec_layer(tgt_ctx, mem_ctx, self.chunk_size)\n" + source[end:]
         module = types.ModuleType(name)
         sys.modules[name] = module
         exec(compile(Stateless().visit(ast.parse(source)), name, "exec"), module.__dict__)
