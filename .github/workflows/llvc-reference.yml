@@ -1,0 +1,35 @@
+name: LLVC reference inference
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/llvc-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch upstream research implementation
+        run: |
+          git clone --depth 1 https://github.com/KoeAI/LLVC.git llvc
+          git -C llvc rev-parse HEAD
+      - name: Install reference inference dependencies
+        run: |
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install 'numpy<2' scipy soundfile librosa huggingface_hub tensorboard torchmetrics
+      - name: Download upstream checkpoints and test streaming
+        working-directory: llvc
+        run: |
+          python download_models.py
+          python infer.py -s
+          find converted_out -type f -name '*.wav' | grep .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llvc-reference-audio
+          path: llvc/converted_out/
+          if-no-files-found: error
