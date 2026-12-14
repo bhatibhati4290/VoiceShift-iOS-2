@@ -11,6 +11,9 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -26,7 +29,7 @@ jobs:
           set -eu
           file=models/checkpoints/llvc/G_500000.pth
           mkdir -p "llvc_models/$(dirname "$file")"
-          curl -fsSL --retry 2 "https://huggingface.co/KoeAI/llvc/resolve/main/$file" -o "llvc_models/$file"
+          curl -fsSL --retry 2 "https://huggingface.co/KoeAI/llvc_models/resolve/main/$file" -o "llvc_models/$file"
           echo "cceb7ab9621f84d62d283725ae3281cacb04f762d6a088fe3e97c1a29d4b8c0e  llvc_models/$file" | shasum -a 256 -c -
       - name: Install reference inference dependencies
         run: |
@@ -84,3 +87,22 @@ jobs:
                   np.testing.assert_allclose(actual, ref, atol=0.001, rtol=0.01)
               ml.save("VoiceModel.mlpackage")
           PY
+      - name: Compile the validated model and package an unsigned test app
+        run: |
+          set -eu
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project VoiceShift.xcodeproj -scheme VoiceShift -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/VoiceShift.app Payload/
+          app=Payload/VoiceShift.app
+          xcrun coremlcompiler compile llvc/VoiceModel.mlpackage "$app"
+          test -d "$app/VoiceModel.mlmodelc"
+          cp llvc/LICENSE "$app/LLVC-LICENSE.txt"
+          zip -qr VoiceShift-preview-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceShift-neural-preview
+          path: VoiceShift-preview-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
