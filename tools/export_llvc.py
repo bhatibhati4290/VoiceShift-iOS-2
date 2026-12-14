@@ -9,10 +9,12 @@ torch.backends.mha.set_fastpath_enabled(False)
 cfg = json.load(open("experiments/llvc/config.json"))
 assert cfg["data"]["sr"] == 16000
 net = Net(**cfg["model_params"]).eval()
-state = torch.load("llvc_models/models/checkpoints/llvc/G_500000.pth", map_location="cpu", weights_only=True)
+variant = "llvc_hfg" if "--hfg" in sys.argv else "llvc"
+stem = "VoiceHFG" if variant == "llvc_hfg" else "VoiceModel"
+state = torch.load(f"llvc_models/models/checkpoints/{variant}/G_500000.pth", map_location="cpu", weights_only=True)
 net.load_state_dict(state["model"])
 n = 385 * 208  # 5 s plus 80 zero samples for LLVC alignment
-x, sr = sf.read(next(pathlib.Path("test_wavs").rglob("*.wav")), always_2d=True)
+x, sr = sf.read(sorted(pathlib.Path("test_wavs").rglob("*.wav"))[0], always_2d=True)
 x = resample_poly(x.mean(axis=1), 16000, sr)
 assert len(x) > 0
 x = np.pad(x, (0, max(0, n-len(x))))
@@ -41,12 +43,16 @@ with torch.no_grad():
     fixed = module.Net(**cfg["model_params"]).eval()
     fixed.load_state_dict(state["model"])
     torch.testing.assert_close(fixed(speech), net(speech))
+    reference = net(speech).numpy().reshape(-1)[:80000]
+    assert np.isfinite(reference).all() and np.std(reference) > 1e-5
+    assert not np.allclose(reference, speech.numpy().reshape(-1)[:80000])
+    reference.astype("<f4").tofile(stem + ".f32")
     traced = torch.jit.trace(fixed, (speech,), check_trace=False)
     ml = ct.convert(traced, inputs=[ct.TensorType(name="audio", shape=speech.shape)],
         outputs=[ct.TensorType(name="converted")], minimum_deployment_target=ct.target.iOS18,
         compute_precision=ct.precision.FLOAT32, skip_model_load=export_only, compute_units=ct.ComputeUnit.CPU_ONLY)
     if export_only:
-        ml.save('VoiceModel.mlpackage')
+        ml.save(stem + ".mlpackage")
         print('Graph exported. Numerical parity requires macOS.')
         sys.exit(0)
     for sample in (speech, speech * 0.35, torch.zeros_like(speech)):
@@ -56,4 +62,4 @@ with torch.no_grad():
         assert np.isfinite(actual).all()
         print("peak absolute error", np.max(np.abs(actual-ref)))
         np.testing.assert_allclose(actual, ref, atol=0.001, rtol=0.01)
-    ml.save("VoiceModel.mlpackage")
+    ml.save(stem + ".mlpackage")

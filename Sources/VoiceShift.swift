@@ -34,18 +34,47 @@ private struct SpeechLevel {
     }
 }
 
-private func render(_ samples: [Float], input: SpeechLevel) throws -> ([Float], Int, Int) {
+private enum Voice: String, CaseIterable {
+    case hfg = "VoiceHFG"
+    case original = "VoiceModel"
+    var title: String { self == .hfg ? "HFG" : "Classic" }
+}
+
+private struct Take {
+    let audio: [Float]
+    let modelDB: Int
+    let playDB: Int
+
+    init(_ result: [Float]) throws {
+        let output = try SpeechLevel(result)
+        guard output.active > 0.0001 else { throw ProbeError.invalidAudio }
+        let boost = output.gain(target: 0.14, limit: 16)
+        let playback = result.map { $0 * boost }
+        audio = playback
+        modelDB = output.db
+        playDB = try SpeechLevel(playback).db
+    }
+
+    static func example(_ voice: Voice) throws -> Take {
+        guard let url = Bundle.main.url(forResource: voice.rawValue, withExtension: "f32") else {
+            throw ProbeError.invalidAudio
+        }
+        let bytes = try Data(contentsOf: url)
+        guard bytes.count == frames * MemoryLayout<Float>.size else { throw ProbeError.invalidAudio }
+        var result = [Float](repeating: 0, count: frames)
+        _ = result.withUnsafeMutableBytes { bytes.copyBytes(to: $0) }
+        return try Take(result)
+    }
+}
+
+private func render(_ samples: [Float], input: SpeechLevel, voice: Voice) throws -> Take {
     let gain = input.gain(target: 0.085, limit: 12)
     let scaled = samples.map { $0 * gain }
     let padded = scaled + [Float](repeating: 0, count: modelFrames - frames)
-    let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded)
+    let converted = try NeuralVoiceEngine(sampleCount: modelFrames, resource: voice.rawValue).convert(padded)
     let result = Array(converted.prefix(frames))
     guard result != scaled, result != samples else { throw ProbeError.invalidAudio }
-    let output = try SpeechLevel(result)
-    guard output.active > 0.0001 else { throw ProbeError.invalidAudio }
-    let boost = output.gain(target: 0.14, limit: 16)
-    let playback = result.map { $0 * boost }
-    return (playback, output.db, try SpeechLevel(playback).db)
+    return try Take(result)
 }
 
 // The tap only copies channel zero. Resampling and inference happen after capture.
@@ -96,10 +125,10 @@ private enum ProbeError: Error { case capture, invalidAudio }
     @Published var status = "Ready"
     @Published var busy = false
     @Published var micDB: Int?
-    @Published var modelDB: Int?
-    @Published var playDB: Int?
+    @Published var voice: Voice = .hfg
+    @Published private var takes = [Voice: Take]()
+    var preview: Take? { takes[voice] }
     @Published var route = ""
-    @Published var preview: [Float]?
     private let session = AVAudioSession.sharedInstance()
     private var engine = AVAudioEngine()
     private var tapped = false
@@ -122,10 +151,8 @@ private enum ProbeError: Error { case capture, invalidAudio }
         closeAudio()
         busy = false
         micDB = nil
-        modelDB = nil
-        playDB = nil
+        takes.removeAll()
         route = ""
-        preview = nil
         status = "Ready"
     }
 
@@ -165,15 +192,17 @@ private enum ProbeError: Error { case capture, invalidAudio }
                     status = "Very little sound detected. Check the selected microphone."
                     return
                 }
-                status = "Converting five seconds locally…"
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try render(samples, input: inputLevel)
-                }.value
-                guard id == generation else { return }
-                preview = result.0
-                modelDB = result.1
-                playDB = result.2
-                status = inputLevel.peak >= 0.99 ? "Ready · Input may be clipped. Speak more softly." : "Five-second preview ready"
+                var rendered = [Voice: Take]()
+                for option in Voice.allCases {
+                    status = "Converting locally · " + option.title
+                    let take = try await Task.detached(priority: .userInitiated) {
+                        try autoreleasepool { try render(samples, input: inputLevel, voice: option) }
+                    }.value
+                    guard id == generation else { return }
+                    rendered[option] = take
+                }
+                takes = rendered
+                status = inputLevel.peak >= 0.99 ? "Ready · Input may be clipped. Speak more softly." : "Both versions ready"
             } catch NeuralVoiceEngine.EngineError.missingModel {
                 if id == generation { status = "Microphone works. No model installed." }
             } catch {
@@ -182,8 +211,11 @@ private enum ProbeError: Error { case capture, invalidAudio }
         }
     }
 
-    func play() {
-        guard let preview, !busy,
+    func play(example: Bool = false) {
+        guard !busy else { return }
+        let take = example ? (try? Take.example(voice)) : preview
+        guard let preview = take?.audio else { status = "Clip unavailable"; return }
+        guard
               let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(frames))
         else { return }
@@ -219,11 +251,20 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Voice comparison · V3") {
+                    Picker("Model", selection: $probe.voice) {
+                        ForEach(Voice.allCases, id: \.self) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }.pickerStyle(.segmented).disabled(probe.busy)
+                    Button("Play " + probe.voice.title + " example") { probe.play(example: true) }.disabled(probe.busy)
+                    Text("The example was converted before installation. It bypasses your microphone and phone’s AI processor.").font(.footnote)
+                }
                 Section("Microphone test") {
                     Text(probe.status)
                     Button("Record 5 seconds") { probe.record() }.disabled(probe.busy)
                     if probe.preview != nil {
-                        Button("Play converted clip") { probe.play() }.disabled(probe.busy)
+                        Button("Play my clip · " + probe.voice.title) { probe.play() }.disabled(probe.busy)
                     }
                     Button("Stop and clear", role: .destructive) { probe.reset() }
                 }
@@ -231,13 +272,13 @@ struct ContentView: View {
                     Section("Peak levels") {
                         LabeledContent("Input", value: probe.route)
                         if let mic = probe.micDB { LabeledContent("Microphone", value: "\(mic) dBFS") }
-                        if let model = probe.modelDB { LabeledContent("Model output", value: "\(model) dBFS") }
-                        if let play = probe.playDB { LabeledContent("Playback", value: "\(play) dBFS") }
+                        if let model = probe.preview?.modelDB { LabeledContent("Model output", value: "\(model) dBFS") }
+                        if let play = probe.preview?.playDB { LabeledContent("Playback", value: "\(play) dBFS") }
                         Text("Closer to 0 dBFS is louder. Use your normal speaking voice.").font(.footnote)
                     }
                 }
                 Section("Local preview") {
-                    Text("One fixed LLVC voice. Only converted audio plays. Audio stays in memory and clears when you leave the app. No call audio is routed.")
+                    Text("Switch models to compare the same take. Both target the same speaker. Only converted audio plays. Audio stays in memory and clears when you leave the app. No call audio is routed.")
                 }
             }.navigationTitle("VoiceShift")
         }

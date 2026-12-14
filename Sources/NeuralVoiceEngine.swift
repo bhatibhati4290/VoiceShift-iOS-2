@@ -9,14 +9,14 @@ final class NeuralVoiceEngine {
     let sampleCount: Int
     let sampleRate = 16000
 
-    init(sampleCount: Int) throws {
+    init(sampleCount: Int, resource: String = "VoiceModel") throws {
         guard sampleCount > 0 else { throw EngineError.invalidShape }
         self.sampleCount = sampleCount
-        guard let url = Bundle.main.url(forResource: "VoiceModel", withExtension: "mlmodelc") else {
+        guard let url = Bundle.main.url(forResource: resource, withExtension: "mlmodelc") else {
             throw EngineError.missingModel
         }
         let config = MLModelConfiguration()
-        config.computeUnits = .all
+        config.computeUnits = .cpuOnly
         model = try MLModel(contentsOf: url, configuration: config)
     }
 

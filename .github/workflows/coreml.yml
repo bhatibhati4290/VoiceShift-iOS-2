@@ -41,6 +41,10 @@ jobs:
           mkdir -p "llvc_models/$(dirname "$file")"
           curl -fsSL --retry 2 "https://huggingface.co/KoeAI/llvc_models/resolve/main/$file" -o "llvc_models/$file"
           echo "cceb7ab9621f84d62d283725ae3281cacb04f762d6a088fe3e97c1a29d4b8c0e  llvc_models/$file" | shasum -a 256 -c -
+          file=models/checkpoints/llvc_hfg/G_500000.pth
+          mkdir -p "llvc_models/$(dirname "$file")"
+          curl -fsSL --retry 2 "https://huggingface.co/KoeAI/llvc_models/resolve/30241674f1d556030d78577a864ffda60c5f0a45/$file" -o "llvc_models/$file"
+          echo "ca046f9a77b36ebfe473923503c5a69260af67f8a1dac317483f2e00ae28e4ed  llvc_models/$file" | shasum -a 256 -c -
       - name: Install reference inference dependencies
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -54,8 +58,10 @@ jobs:
         run: |
           cp ../tools/export_llvc.py .
           if [[ "$RUNNER_OS" == Linux ]]; then
+            python export_llvc.py --export-only --hfg
             python export_llvc.py --export-only
           else
+            python export_llvc.py --hfg
             python export_llvc.py
           fi
       - name: Compile the validated model and package an unsigned test app
@@ -68,14 +74,19 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/VoiceShift.app Payload/
           app=Payload/VoiceShift.app
-          xcrun coremlcompiler compile llvc/VoiceModel.mlpackage "$app"
-          test -d "$app/VoiceModel.mlmodelc"
+          for name in VoiceHFG VoiceModel; do
+            xcrun coremlcompiler compile "llvc/$name.mlpackage" "$app"
+            test -s "$app/$name.mlmodelc/weights/weight.bin"
+            test "$(wc -c < "llvc/$name.f32")" -eq 320000
+            cp "llvc/$name.f32" "$app/"
+          done
+          if cmp -s llvc/VoiceHFG.f32 llvc/VoiceModel.f32; then exit 1; fi
           cp llvc/LICENSE "$app/LLVC-LICENSE.txt"
-          zip -qr VoiceShift-preview-unsigned.ipa Payload
+          zip -qr VoiceShift-V3-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: VoiceShift-neural-preview
-          path: VoiceShift-preview-unsigned.ipa
+          name: VoiceShift-V3
+          path: VoiceShift-V3-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
