@@ -1,0 +1,24 @@
+name: Unsigned iOS prototype
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: xcodebuild -project VoiceShift.xcodeproj -scheme VoiceShift -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/VoiceShift.app Payload/
+          zip -qr VoiceShift-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceShift-unsigned
+          path: VoiceShift-unsigned.ipa
