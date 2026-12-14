@@ -1,0 +1,53 @@
+import sys
+export_only = "--export-only" in sys.argv
+import json, pathlib, torch, numpy as np, coremltools as ct
+from model import Net
+import soundfile as sf
+from scipy.signal import resample_poly
+torch.set_num_threads(2)
+torch.backends.mha.set_fastpath_enabled(False)
+cfg = json.load(open("experiments/llvc/config.json"))
+assert cfg["data"]["sr"] == 16000
+net = Net(**cfg["model_params"]).eval()
+state = torch.load("llvc_models/models/checkpoints/llvc/G_500000.pth", map_location="cpu", weights_only=True)
+net.load_state_dict(state["model"])
+n = 16640
+x, sr = sf.read(next(pathlib.Path("test_wavs").rglob("*.wav")), always_2d=True)
+x = resample_poly(x.mean(axis=1), 16000, sr)
+assert len(x) >= n
+start = max(0, min(len(x)-n, int(np.abs(x).argmax())-n//2))
+speech = torch.tensor(x[start:start+n], dtype=torch.float32).view(1,1,n)
+with torch.no_grad():
+    # A standalone clip discards next-window state. Strip only writes to
+    # disjoint cache slices in a separate copy, keeping net as the oracle.
+    import ast, sys, types
+    class Stateless(ast.NodeTransformer):
+        def visit_Assign(self, node):
+            target = node.targets[0]
+            if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id in ("ctx", "ctx_buf"):
+                return ast.copy_location(ast.Pass(), node)
+            return node
+    for name in ("cached_convnet", "model"):
+        source = pathlib.Path(name + ".py").read_text()
+        module = types.ModuleType(name)
+        sys.modules[name] = module
+        exec(compile(Stateless().visit(ast.parse(source)), name, "exec"), module.__dict__)
+    fixed = module.Net(**cfg["model_params"]).eval()
+    fixed.load_state_dict(state["model"])
+    torch.testing.assert_close(fixed(speech), net(speech))
+    traced = torch.jit.trace(fixed, (speech,), check_trace=False)
+    ml = ct.convert(traced, inputs=[ct.TensorType(name="audio", shape=speech.shape)],
+        outputs=[ct.TensorType(name="converted")], minimum_deployment_target=ct.target.iOS18,
+        compute_precision=ct.precision.FLOAT32, skip_model_load=export_only, compute_units=ct.ComputeUnit.CPU_ONLY)
+    if export_only:
+        ml.save('VoiceModel.mlpackage')
+        print('Graph exported. Numerical parity requires macOS.')
+        sys.exit(0)
+    for sample in (speech, speech * 0.35, torch.zeros_like(speech)):
+        ref = net(sample).numpy()
+        actual = ml.predict({"audio":sample.numpy()})["converted"]
+        assert actual.shape == ref.shape == (1,1,n)
+        assert np.isfinite(actual).all()
+        print("peak absolute error", np.max(np.abs(actual-ref)))
+        np.testing.assert_allclose(actual, ref, atol=0.001, rtol=0.01)
+    ml.save("VoiceModel.mlpackage")
