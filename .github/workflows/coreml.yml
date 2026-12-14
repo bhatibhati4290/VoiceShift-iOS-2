@@ -27,7 +27,7 @@ jobs:
           file=models/checkpoints/llvc/G_500000.pth
           mkdir -p "llvc_models/$(dirname "$file")"
           curl -fsSL --retry 2 "https://huggingface.co/KoeAI/llvc/resolve/main/$file" -o "llvc_models/$file"
-          shasum -a 256 "llvc_models/$file"
+          echo "cceb7ab9621f84d62d283725ae3281cacb04f762d6a088fe3e97c1a29d4b8c0e  llvc_models/$file" | shasum -a 256 -c -
       - name: Install reference inference dependencies
         run: |
           pip install torch==2.5.1 torchaudio==2.5.1
@@ -54,7 +54,24 @@ jobs:
           start = max(0, min(len(x)-n, int(np.abs(x).argmax())-n//2))
           speech = torch.tensor(x[start:start+n], dtype=torch.float32).view(1,1,n)
           with torch.no_grad():
-              traced = torch.jit.trace(net, (speech,), check_trace=False)
+              # A standalone clip discards next-window state. Strip only writes to
+              # disjoint cache slices in a separate copy, keeping net as the oracle.
+              import ast, sys, types
+              class Stateless(ast.NodeTransformer):
+                  def visit_Assign(self, node):
+                      target = node.targets[0]
+                      if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id in ("ctx", "ctx_buf"):
+                          return ast.copy_location(ast.Pass(), node)
+                      return node
+              for name in ("cached_convnet", "model"):
+                  source = pathlib.Path(name + ".py").read_text()
+                  module = types.ModuleType(name)
+                  sys.modules[name] = module
+                  exec(compile(Stateless().visit(ast.parse(source)), name, "exec"), module.__dict__)
+              fixed = module.Net(**cfg["model_params"]).eval()
+              fixed.load_state_dict(state["model"])
+              torch.testing.assert_close(fixed(speech), net(speech))
+              traced = torch.jit.trace(fixed, (speech,), check_trace=False)
               ml = ct.convert(traced, inputs=[ct.TensorType(name="audio", shape=speech.shape)],
                   outputs=[ct.TensorType(name="converted")], minimum_deployment_target=ct.target.iOS18,
                   compute_precision=ct.precision.FLOAT32, compute_units=ct.ComputeUnit.CPU_ONLY)
