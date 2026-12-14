@@ -1,0 +1,69 @@
+name: LLVC Core ML parity
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/coreml.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch upstream research implementation
+        run: |
+          git init llvc
+          revision=1627c5d358cf9bb2b92b0ccc513d8b36807c923d
+          git -C llvc fetch --depth=1 https://github.com/ishine/LLVC.git "$revision"
+          git -C llvc checkout --detach "$revision"
+      - name: Resolve only the LLVC checkpoint
+        working-directory: llvc
+        run: |
+          set -eu
+          file=models/checkpoints/llvc/G_500000.pth
+          mkdir -p "llvc_models/$(dirname "$file")"
+          curl -fsSL --retry 2 "https://huggingface.co/KoeAI/llvc/resolve/main/$file" -o "llvc_models/$file"
+          shasum -a 256 "llvc_models/$file"
+      - name: Install reference inference dependencies
+        run: |
+          pip install torch==2.5.1 torchaudio==2.5.1
+          pip install 'numpy<2' scipy soundfile librosa 'huggingface_hub<1' speechbrain==1.0.3 coremltools==8.3.0
+      - name: Export and compare fixed windows on CPU
+        working-directory: llvc
+        run: |
+          python - <<'PY'
+          import json, pathlib, torch, numpy as np, coremltools as ct
+          from model import Net
+          import soundfile as sf
+          from scipy.signal import resample_poly
+          torch.set_num_threads(2)
+          torch.backends.mha.set_fastpath_enabled(False)
+          cfg = json.load(open("experiments/llvc/config.json"))
+          assert cfg["data"]["sr"] == 16000
+          net = Net(**cfg["model_params"]).eval()
+          state = torch.load("llvc_models/models/checkpoints/llvc/G_500000.pth", map_location="cpu", weights_only=True)
+          net.load_state_dict(state["model"])
+          n = 16640
+          x, sr = sf.read(next(pathlib.Path("test_wavs").rglob("*.wav")), always_2d=True)
+          x = resample_poly(x.mean(axis=1), 16000, sr)
+          assert len(x) >= n
+          start = max(0, min(len(x)-n, int(np.abs(x).argmax())-n//2))
+          speech = torch.tensor(x[start:start+n], dtype=torch.float32).view(1,1,n)
+          with torch.no_grad():
+              traced = torch.jit.trace(net, (speech,), check_trace=False)
+              ml = ct.convert(traced, inputs=[ct.TensorType(name="audio", shape=speech.shape)],
+                  outputs=[ct.TensorType(name="converted")], minimum_deployment_target=ct.target.iOS18,
+                  compute_precision=ct.precision.FLOAT32, compute_units=ct.ComputeUnit.CPU_ONLY)
+              for sample in (speech, speech * 0.35, torch.zeros_like(speech)):
+                  ref = net(sample).numpy()
+                  actual = ml.predict({"audio":sample.numpy()})["converted"]
+                  assert actual.shape == ref.shape == (1,1,n)
+                  assert np.isfinite(actual).all()
+                  print("peak absolute error", np.max(np.abs(actual-ref)))
+                  np.testing.assert_allclose(actual, ref, atol=0.001, rtol=0.01)
+              ml.save("VoiceModel.mlpackage")
+          PY
