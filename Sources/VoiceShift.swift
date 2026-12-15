@@ -65,6 +65,10 @@ private enum Voice: String, CaseIterable {
     case rowan = "Rowan"
     case atlas = "Atlas"
     case hana = "Hana"
+    case miles = "Miles"
+    case theo = "Theo"
+    case iris = "Iris"
+    case lena = "Lena"
     case bass = "Bass"
     case velvet = "Velvet"
     case amber = "Amber"
@@ -72,12 +76,15 @@ private enum Voice: String, CaseIterable {
     var levels: [Int] {
         switch self {
         case .bass: return [55,65,72]
-        case .velvet, .amber, .noir: return [60,72,85]
+        case .miles, .theo, .iris, .lena, .velvet, .amber, .noir: return [60,72,85]
         case .custom: return [60,78,95]
         default: return [65,80,100]
         }
     }
-    var title: String { self == .amber ? "Amber · soft female" : self == .noir ? "Noir · smoky female" : self == .bass ? "Bass · deep male" : self == .velvet ? "Velvet · warm female" : rawValue }
+    var title: String {
+        if self == .miles || self == .theo { return rawValue + " · male" }
+        if self == .iris || self == .lena { return rawValue + " · female" }
+        return self == .amber ? "Amber · soft female" : self == .noir ? "Noir · smoky female" : self == .bass ? "Bass · deep male" : self == .velvet ? "Velvet · warm female" : rawValue }
 }
 
 private struct Take {
@@ -103,7 +110,7 @@ private struct Take {
         guard bytes.count == frames * MemoryLayout<Float>.size else { throw ProbeError.invalidAudio }
         var result = [Float](repeating: 0, count: frames)
         _ = result.withUnsafeMutableBytes { bytes.copyBytes(to: $0) }
-        return try Take(result)
+        return try Take(VoiceBalance.process(result, preset: voice.rawValue))
     }
 }
 
@@ -126,7 +133,7 @@ private func render(_ samples: [Float], input: SpeechLevel, voice: Voice, percen
     let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded, preset: voice.rawValue, amount: Float(percent)/100, custom: profile)
     let result = Array(converted.prefix(frames))
     guard result != scaled, result != samples else { throw ProbeError.invalidAudio }
-    return try Take(result)
+    return try Take(VoiceBalance.process(result, preset: voice.rawValue))
 }
 
 // The tap only copies channel zero. Resampling and inference happen after capture.
@@ -439,7 +446,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Direct · V10") {
+                Section("Direct · V11") {
                     Picker("Voice", selection: $probe.voice) {
                         ForEach(Voice.allCases.filter { $0 != .custom || probe.profile != nil }, id: \.self) { option in
                             Text(option.title).tag(option)
@@ -493,6 +500,11 @@ struct ContentView: View {
                         if let play = probe.preview?.playDB { LabeledContent("Playback", value: "\(play) dBFS") }
                         Text("Closer to 0 dBFS is louder. Use your normal speaking voice.").font(.footnote)
                     }
+                }
+                Section("Voice credits") {
+                    Text("Miles, Theo, Iris and Lena use blended speaker profiles derived from LibriSpeech dev-clean by V. Panayotov, G. Chen, D. Povey and S. Khudanpur (OpenSLR 12, CC BY 4.0).").font(.footnote)
+                    Link("LibriSpeech", destination: URL(string: "https://www.openslr.org/12/")!)
+                    Link("CC BY 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
                 }
                 Section("Local preview") {
                     Text("Speak Hindi, English or a mix. No transcription is needed. The presets change vocal tone, not the language. Only converted audio plays. The five-second input and converted versions stay in memory until you clear, replace, or background the app. No call audio is routed.")

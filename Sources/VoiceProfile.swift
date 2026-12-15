@@ -104,11 +104,22 @@ enum VoiceProfile {
         config.computeUnits = .cpuOnly
         let model = try MLModel(contentsOf: url, configuration: config)
         var vectors = [[Float]]()
-        for index in 0..<min(6, audio.count / size) {
+        let end = min(audio.count, 6 * size)
+        let a = Float(exp(-2.0 * Double.pi * 75.0 / 22050.0))
+        var last: Float = 0
+        var high: Float = 0
+        let filtered = audio.prefix(end).map { sample -> Float in
+            high = a * (high + sample - last)
+            last = sample
+            return high
+        }
+        var acceptedStarts = [Int]()
+        for start in stride(from: 0, through: end-size, by: size/2) {
             try Task.checkCancellation()
-            let part = audio[(index * size)..<((index+1) * size)]
+            let raw = audio[start..<(start+size)]
+            let part = filtered[start..<(start+size)]
             guard part.allSatisfy({ $0.isFinite }),
-                  part.lazy.filter({ abs($0) >= 0.995 }).prefix(110).count < 110 else { continue }
+                  raw.lazy.filter({ abs($0) >= 0.995 }).prefix(110).count < 110 else { continue }
             let peak = part.reduce(Float.zero) { max($0, abs($1)) }
             let threshold = max(Float(0.001), peak * 0.018)
             let rms: [Float] = stride(from: part.startIndex, to: part.endIndex, by: 441).map { start in
@@ -128,9 +139,9 @@ enum VoiceProfile {
                 guard let embedding = out.featureValue(for: "embedding")?.multiArrayValue, embedding.count == 256 else { throw ProfileFailure.invalid }
                 return (0..<256).map { embedding[$0].floatValue }
             }
-            if vector.allSatisfy({ $0.isFinite }) { vectors.append(vector) }
+            if vector.allSatisfy({ $0.isFinite }) { vectors.append(vector); acceptedStarts.append(start) }
         }
-        guard vectors.count >= 2 else { throw ProfileFailure.weak }
+        guard vectors.count >= 2, acceptedStarts.last! - acceptedStarts.first! >= size else { throw ProfileFailure.weak }
         let mean = consensus(vectors)
         guard mean.allSatisfy({ $0.isFinite }), mean.contains(where: { abs($0) > 0.00001 }) else { throw ProfileFailure.invalid }
         return mean.withUnsafeBytes { Data($0) }

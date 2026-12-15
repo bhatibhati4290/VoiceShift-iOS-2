@@ -38,7 +38,7 @@ final class NeuralVoiceEngine {
         let strength = try MLMultiArray(shape: [1,1,1], dataType: .float32)
         strength[0] = NSNumber(value: amount)
         let variation = try MLMultiArray(shape: [1,1,1], dataType: .float32)
-        variation[0] = NSNumber(value: custom != nil ? 0.5 : (["Amber","Noir","Velvet"].contains(preset) ? 0.7 : 1.0))
+        variation[0] = NSNumber(value: custom != nil ? 0.5 : (["Amber","Noir","Velvet","Iris","Lena"].contains(preset) ? 0.7 : 1.0))
         let features = try MLDictionaryFeatureProvider(dictionary: ["variation": MLFeatureValue(multiArray: variation), "audio": MLFeatureValue(multiArray: input), "style": MLFeatureValue(multiArray: style), "strength": MLFeatureValue(multiArray: strength)])
         let prediction = try model.prediction(from: features)
         guard let output = prediction.featureValue(for: "converted")?.multiArrayValue,
@@ -48,4 +48,38 @@ final class NeuralVoiceEngine {
         return result
     }
 
+}
+
+// Offline zero-phase low band. Only attenuate unusually loud bass in converted audio.
+enum VoiceBalance {
+    static func process(_ x: [Float], preset: String) -> [Float] {
+        guard ["Bass","Custom","Miles","Theo"].contains(preset), x.count >= 441 else { return x }
+        let alpha = Float(1 - exp(-2 * Double.pi * 185 / 22050))
+        var low = x
+        var z: Float = 0
+        for i in x.indices { z += alpha * (x[i] - z); low[i] = z }
+        for i in x.indices.reversed() { z += alpha * (low[i] - z); low[i] = z }
+        var levels = [Float]()
+        for start in stride(from: 0, to: x.count, by: 441) {
+            let end = min(start + 441, x.count)
+            let power = low[start..<end].reduce(Float.zero) { $0 + $1 * $1 }
+            levels.append(sqrt(power / Float(end - start)))
+        }
+        let peak = levels.max() ?? 0
+        let active = levels.filter { $0 > peak * 0.08 }.sorted()
+        guard active.count >= 5 else { return x }
+        let ceiling = active[active.count * 2 / 3] * 1.22
+        var cut = levels.map { min(Float(preset == "Bass" ? 0.58 : 0.4), max(0, 1 - ceiling / max(0.000001,$0))) }
+        for i in (1..<cut.count).reversed() { cut[i-1] = max(cut[i-1], cut[i] * 0.55) }
+        for i in 1..<cut.count { cut[i] = max(cut[i], cut[i-1] * 0.82) }
+        var y = x
+        for i in x.indices {
+            let position = max(0, Float(i)/441 - 0.5)
+            let j = Int(position)
+            let next = min(j+1, cut.count-1)
+            let amount = cut[j] + (cut[next]-cut[j]) * (position-Float(j))
+            y[i] -= low[i] * amount
+        }
+        return y
+    }
 }

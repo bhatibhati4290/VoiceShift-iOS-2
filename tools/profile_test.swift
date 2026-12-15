@@ -25,6 +25,17 @@ func sample(_ seconds: Int, silent: Bool = false) throws -> URL {
 }
 
 func check() throws {
+    let steady = (0..<44100).map { Float(sin(2.0 * Double.pi * 100.0 * Double($0) / 22050.0)) * 0.1 }
+    var surge = steady
+    for i in 18000..<24000 { surge[i] *= 3 }
+    let balanced = VoiceBalance.process(surge, preset: "Bass")
+    func energy(_ values: [Float], _ range: Range<Int>) -> Float {
+        values[range].reduce(Float.zero) { $0 + $1 * $1 }
+    }
+    let ratio = energy(balanced, 19000..<23000) / energy(surge, 19000..<23000)
+    precondition(ratio < 0.6 && ratio > 0.1)
+    precondition(abs(energy(balanced, 2000..<8000) / energy(steady, 2000..<8000) - 1) < 0.01)
+    print("PASS bass surge power ratio", ratio)
     let robust = VoiceProfile.consensus([[1,1],[1.01,1],[10,10]])
     precondition(abs(robust[0] - 1) < 0.02 && abs(robust[1] - 1) < 0.02)
     print("PASS profile outlier suppression")

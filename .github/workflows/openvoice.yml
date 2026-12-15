@@ -1,4 +1,4 @@
-name: OpenVoice Direct V10
+name: OpenVoice Direct V11
 on:
   workflow_dispatch:
   push:
@@ -42,9 +42,39 @@ jobs:
               assert len(x)>=10*sr
               sf.write(name+".wav",x,sr)
           PY
+      - name: Build paired reference sets from LibriSpeech dev-clean (CC BY 4.0)
+        run: |
+          for host in www.openslr.org openslr.trmal.net openslr.elda.org; do
+            curl -fsSL --max-time 150 "https://$host/resources/12/dev-clean.tar.gz" -o dev.tgz && echo '42e2234ba48799c1f50f24a7926300a1  dev.tgz' | md5sum -c - && break
+          done
+          echo '42e2234ba48799c1f50f24a7926300a1  dev.tgz' | md5sum -c -
+          tar xzf dev.tgz
+          python - <<'PY'
+          import soundfile as sf, numpy as np
+          from pathlib import Path
+          root=Path("LibriSpeech")
+          for sex,names in [("M",["Miles","Theo"]),("F",["Iris","Lena"])]:
+              speakers=[]
+              for row in (root/"SPEAKERS.TXT").read_text().splitlines():
+                  fields=[s.strip() for s in row.split("|")]
+                  if len(fields)<3 or fields[1:3]!=[sex,"dev-clean"]: continue
+                  audio=[]
+                  for path in sorted((root/"dev-clean"/fields[0]).rglob("*.flac")):
+                      x,sr=sf.read(path)
+                      assert sr==16000
+                      audio.append(x)
+                      if sum(map(len,audio))>=15*sr: break
+                  if sum(map(len,audio))>=15*16000:
+                      speakers.append(np.concatenate(audio)[:15*16000])
+                      print("LibriSpeech contributor",fields[0])
+                  if len(speakers)==4: break
+              assert len(speakers)==4
+              for i,name in enumerate(names):
+                  sf.write(name+".wav",np.concatenate(speakers[2*i:2*i+2]),16000)
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: Synthetic-references
+          name: Stock-references
           path: '*.wav'
           retention-days: 1
   export:
@@ -64,7 +94,7 @@ jobs:
           python-version: '3.11'
       - uses: actions/download-artifact@v4
         with:
-          name: Synthetic-references
+          name: Stock-references
           path: stock
       - name: Prepare OpenVoice V2 and public test audio
         run: |
@@ -104,7 +134,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
-          name: Direct-V10-examples
+          name: Direct-V11-examples
           path: ov/*.wav
           if-no-files-found: error
       - name: Build unsigned iPhone preview
@@ -128,7 +158,7 @@ jobs:
           test -s "$app/Profile.mlmodelc/weights/weight.bin"
           test -s "$app/Tone.mlmodelc/weights/weight.bin"
           cp ov/LICENSE "$app/OpenVoice-LICENSE.txt"
-          for preset in India US Nova Rowan Atlas Hana Bass Velvet Amber Noir; do
+          for preset in India US Nova Rowan Atlas Hana Bass Velvet Amber Noir Miles Theo Iris Lena; do
             test "$(wc -c < "ov/$preset.voice")" -eq 1024
             cp "ov/$preset.voice" "$app/"
             for suffix in "" Soft Gentle; do
@@ -137,12 +167,12 @@ jobs:
               cp "$f" "$app/"
             done
           done
-          zip -qr VoiceShift-Direct-V10-unsigned.ipa Payload
+          zip -qr VoiceShift-Direct-V11-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           compression-level: 0
-          name: VoiceShift-Direct-V10
-          path: VoiceShift-Direct-V10-unsigned.ipa
+          name: VoiceShift-Direct-V11
+          path: VoiceShift-Direct-V11-unsigned.ipa
           if-no-files-found: error
           retention-days: 7

@@ -58,13 +58,18 @@ audio=torch.tensor(np.pad(samples,(0,n-len(samples))),dtype=torch.float32).resha
 presets = {"India":"en-india","US":"en-us","Nova":"en-newest","Rowan":"en-br","Atlas":"en-au","Hana":"jp"}
 synthetic={}
 with torch.no_grad():
-    for name in ("Bass","Velvet","Amber","Noir"):
+    for name in ("Bass","Velvet","Amber","Noir","Miles","Theo","Iris","Lena"):
         x,sr=sf.read("../stock/"+name+".wav")
         x=resample_poly(x,22050,round(sr*(0.90 if name=="Bass" else (0.94 if name=="Noir" else 1.0))))
         parts=[]
         for start in range(0,len(x)-110249,110250):
             y=x[start:start+110250]
-            y=np.pad(y*0.75/np.max(np.abs(y)),(0,n-len(y)))
+            if name in ("Miles","Theo","Iris","Lena"):
+                energy=np.sqrt(np.mean(y.reshape(-1,441)**2,axis=1))
+                y=y*min(8,0.055/max(np.percentile(energy,90),1e-5),0.85/max(np.max(np.abs(y)),1e-5))
+            else:
+                y=y*0.75/np.max(np.abs(y))
+            y=np.pad(y,(0,n-len(y)))
             parts.append(model.profile(torch.tensor(y,dtype=torch.float32).reshape(1,1,n))[1])
         assert len(parts)>=2
         synthetic[name]=torch.stack(parts).mean(0)
@@ -88,8 +93,9 @@ with torch.no_grad():
     for i,(name,key,suffix) in enumerate(variants):
         selector=voice(key)
         if not suffix: selector.numpy().astype("<f4").tofile(name+".voice")
-        female=key in ("Velvet","Amber","Noir")
+        female=key in ("Velvet","Amber","Noir","Iris","Lena")
         levels=[0.55,0.65,0.72] if key=="Bass" else ([0.60,0.72,0.85] if female else [0.65,0.80,1.0])
+        if key in ("Miles","Theo","Iris","Lena"): levels=[0.60,0.72,0.85]
         strength=full*levels[["Gentle","Soft",""].index(suffix)]
         variation=full*(0.7 if female else 1.0)
         expected=model(audio,selector,strength,variation).numpy()
