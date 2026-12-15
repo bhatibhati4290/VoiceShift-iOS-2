@@ -17,7 +17,7 @@ jobs:
           curl -fsSL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.29/sherpa-onnx-v1.12.29-ios.tar.bz2 -o ios.tar.bz2
           sha256sum ios.tar.bz2
           tar tjf ios.tar.bz2 | grep -E 'ios-arm64/.*(c-api.h|\.a)' || true
-          python -m pip install sherpa-onnx==1.12.29 'numpy<2' soundfile
+          python -m pip install sherpa-onnx==1.12.29 'numpy<2' soundfile scipy
           for f in asr-models/sherpa-onnx-whisper-small tts-models/vits-piper-hi_IN-rohan-medium tts-models/vits-piper-en_US-lessac-medium; do
             curl --retry 2 -fsSL "https://github.com/k2-fsa/sherpa-onnx/releases/download/$f.tar.bz2" -o current.tar.bz2
             sha256sum current.tar.bz2
@@ -43,8 +43,20 @@ jobs:
                   q.accept_waveform(b.sample_rate,b.samples)
                   r.decode_stream(q)
                   print("mixed decoded",q.result.text,flush=True)
+              for source in ([a,b] if lang=='hi' else [a]):
+                  from scipy.signal import resample_poly
+                  for extra in (0.4, 1.0):
+                      q=r.create_stream()
+                      x=resample_poly(np.asarray(source.samples),320,441)
+                      q.accept_waveform(16000,np.pad(x,(int(16000*extra),16000)))
+                      r.decode_stream(q)
+                      print("padded",lang,extra,q.result.text,flush=True)
               s=r.create_stream()
               s.accept_waveform(a.sample_rate,a.samples)
               r.decode_stream(s)
               print('decoded',s.result.text,flush=True)
           PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Revoice-reference
+          path: "*.wav"
