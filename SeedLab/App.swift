@@ -41,7 +41,18 @@ private final class Clip {
         pcm = buffer
     }
 
-    func tap() -> AVAudioNodeTapBlock { { [self] buffer, _ in append(buffer) } }
+    private var expected: AVAudioFramePosition?
+    private(set) var gaps = 0
+    private(set) var timed = 0
+    func tap() -> AVAudioNodeTapBlock { { [self] buffer, time in
+        guard pcm.frameLength < pcm.frameCapacity else { return }
+        if time.isSampleTimeValid {
+            if let expected, time.sampleTime != expected { gaps += 1 }
+            expected = time.sampleTime + Int64(buffer.frameLength)
+            timed += 1
+        }
+        append(buffer)
+    } }
 
     func append(_ source: AVAudioPCMBuffer) {
         let count = min(source.frameLength, pcm.frameCapacity - pcm.frameLength)
@@ -80,6 +91,8 @@ private enum ProbeError: Error { case capture, invalidAudio }
     @Published var busy = false
     @Published var status = "Choose a reference to begin"
     @Published var steps = 5
+    @Published var lift = false
+    @Published var diagnostics = ""
     @Published var reference: [Float]?
     @Published var source: [Float]?
     @Published var audio: [Float]?
@@ -114,13 +127,14 @@ private enum ProbeError: Error { case capture, invalidAudio }
         busy = false
         result = ""
         refName = ""
+        diagnostics = ""
         status = "Cleared"
     }
-    func load(_ url: URL) {
+    func load(_ url: URL, phrase: Bool) {
         guard !busy else { return }
         let id = generation
         busy = true
-        status = "Reading reference…"
+        status = phrase ? "Reading phrase…" : "Reading reference…"
         task = Task {
             defer { if id == generation { busy = false } }
             do {
@@ -129,14 +143,19 @@ private enum ProbeError: Error { case capture, invalidAudio }
                         let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
                         if url.resolvingSymlinksInPath().path.hasPrefix(tmp) { try? FileManager.default.removeItem(at: url) }
                     }
-                    return try VoiceProfile.fromFile(url)
+                    return try VoiceProfile.fromFile(url, phrase: phrase)
                 }.value
                 guard generation == id else { return }
-                reference = values
-                refName = url.lastPathComponent
+                if phrase {
+                    source = values
+                    diagnostics = "From Files · " + url.lastPathComponent
+                } else {
+                    reference = values
+                    refName = url.lastPathComponent
+                }
                 audio = nil
                 result = ""
-                status = "Reference ready"
+                status = phrase ? "Phrase ready" : "Reference ready"
             } catch { if id == generation { status = error.localizedDescription } }
         }
     }
@@ -180,7 +199,12 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 if reference {
                     self.reference = sample
                     refName = "Recorded reference"
-                } else { source = sample }
+                } else {
+                    source = sample
+                    let peak = raw.reduce(Float.zero) { max($0,abs($1)) }
+                    let timing = clip.timed < 2 ? "Timing unavailable" : "\(clip.gaps) timestamp breaks"
+                    diagnostics = route + String(format: " · peak %.1f dBFS · ",20*log10(max(peak,0.00001))) + timing
+                }
                 status = reference ? "Reference ready" : "Recording ready"
             } catch { if id == generation { status = error.localizedDescription } }
         }
@@ -188,14 +212,14 @@ private enum ProbeError: Error { case capture, invalidAudio }
 
     func convert() {
         guard !busy, let source, let reference, let dir = Bundle.main.resourceURL else { return }
-        let id = generation, count = steps
+        let id = generation, count = steps, boosted = lift
         status = "Loading Seed Tiny"
         busy = true
         audio = nil
         result = ""
         let start = ProcessInfo.processInfo.systemUptime
         let job = Task.detached(priority: .userInitiated) {
-            try SeedEngine(dir).convert(source: source, reference: reference, steps: count) { stage in
+            try SeedEngine(dir).convert(source: boosted ? Levels.lift(source) : source, reference: reference, steps: count) { stage in
                 Task { @MainActor [weak self] in
                     if let self, self.generation == id && self.busy { self.status = stage }
                 }
@@ -210,6 +234,8 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 audio = output
                 let elapsed = ProcessInfo.processInfo.systemUptime - start
                 result = String(format: "%d steps · %.1f s processing · %.1f× clip length",count,elapsed,elapsed/5)
+                result += boosted ? " · Lift on" : " · Lift off"
+                result += "\n" + Levels.check(source, output)
                 status = "Conversion ready"
             } catch { if id == generation { status = error.localizedDescription } }
         }
@@ -256,6 +282,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var lab = Lab()
     @State private var picking = false
+    @State private var phrase = false
     var body: some View {
         NavigationStack {
             List {
@@ -268,16 +295,19 @@ struct ContentView: View {
                     if lab.audio != nil {
                         Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("Seed-VC Tiny · local preview") }
+                } header: { Text("Seed-VC Tiny · Test 2") }
                 Section("1   Reference voice") {
                     if !lab.refName.isEmpty { Label(lab.refName, systemImage: "checkmark.circle.fill") }
-                    Button("Import WAV or M4A", systemImage: "folder") { picking = true }
+                    Button("Import WAV or M4A", systemImage: "folder") { phrase = false; picking = true }
                     Button("Record 15 seconds", systemImage: "mic") { lab.record(reference: true) }
                     Text("Use your voice or a speaker who gave permission. From a clean 10–30 second clip, the app takes five seconds with sustained sound.").font(.footnote)
                 }.disabled(lab.busy)
                 Section("2   Your phrase") {
                     Button(lab.source == nil ? "Record 5 seconds" : "Replace 5-second take", systemImage: "waveform") { lab.record() }
-                    if lab.source != nil { Text("Ready to convert").foregroundStyle(.secondary) }
+                    Button("Import phrase · first 5 seconds", systemImage: "folder") { phrase = true; picking = true }
+                    if lab.source != nil { Text(lab.diagnostics).font(.footnote) }
+                    Toggle("Lift quiet syllables", isOn: $lab.lift)
+                    Text("Convert again to apply changes. Lift raises softer sections by up to 6 dB before conversion.").font(.footnote)
                 }.disabled(lab.busy)
                 Section("3   Convert") {
                     Picker("Diffusion steps", selection: $lab.steps) {
@@ -297,7 +327,7 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $picking) {
             ReferencePicker { url in
                 picking = false
-                if let url { lab.load(url) }
+                if let url { lab.load(url, phrase: phrase) }
             }
         }
         .onChange(of: phase) { _, next in if next == .background { lab.clear() } }

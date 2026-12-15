@@ -19,14 +19,14 @@ enum VoiceProfile {
     static let size = 5 * rate
     static let padded = 431 * 256
 
-    static func fromFile(_ url: URL) throws -> [Float] {
+    static func fromFile(_ url: URL, phrase: Bool = false) throws -> [Float] {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let input = file.processingFormat
         let hz = input.sampleRate
         guard hz >= 8000, hz <= 192000, input.channelCount > 0, input.channelCount <= 8 else { throw ProfileFailure.invalid }
-        guard Double(file.length) >= hz * 10 else { throw ProfileFailure.tooShort }
+        guard phrase || Double(file.length) >= hz * 10 else { throw ProfileFailure.tooShort }
         // Read exactly the available frames. Some decoders report a read past EOF as an error.
         guard let mono = AVAudioFormat(standardFormatWithSampleRate: hz, channels: 1),
               let source = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 8192),
@@ -68,6 +68,11 @@ enum VoiceProfile {
             guard status != .error, let data = dest.floatChannelData?[0] else { throw ProfileFailure.invalid }
             values = Array(UnsafeBufferPointer(start:data, count:min(Int(dest.frameLength),30*rate)))
         }
+        if phrase {
+            var first = Array(values.prefix(size))
+            first += Array(repeating: 0, count: size - first.count)
+            return try select(first)
+        }
         // Account for fractional resampler delay only after checking source duration.
         if values.count >= 2 * size - 512 && values.count < 2 * size {
             values += Array(repeating: 0, count: 2 * size - values.count)
@@ -95,5 +100,45 @@ enum VoiceProfile {
         }
         guard score >= 75 else { throw ProfileFailure.weak }
         return best
+    }
+}
+
+enum Levels {
+    static func blocks(_ x: [Float]) -> [Float] {
+        stride(from: 0, to: x.count, by: 441).map { i in
+            let end = min(x.count,i+441)
+            let e = x[i..<end].reduce(Float.zero) { $0 + $1*$1 }
+            return sqrt(e / Float(end-i))
+        }
+    }
+    static func lift(_ x: [Float]) -> [Float] {
+        let rms = blocks(x)
+        let typical = rms.sorted()[rms.count*9/10]
+        var gain = [Float]()
+        for i in rms.indices {
+            let peak = rms[max(0,i-3)...min(i+3,rms.count-1)].max() ?? 0
+            let factor = min(2,sqrt(typical / max(peak,0.0001)))
+            gain.append(peak < typical*0.04 ? 1 : max(1,factor))
+        }
+        var smooth: Float = 1
+        var y = x
+        for i in x.indices {
+            smooth += (gain[i/441]-smooth)*0.001
+            y[i] *= smooth
+        }
+        let trim = min(1,0.90 / max(0.001,y.reduce(Float.zero) { max($0,abs($1)) }))
+        return y.map { $0*trim }
+    }
+    static func check(_ x: [Float], _ y: [Float]) -> String {
+        let a = blocks(x), b = blocks(y)
+        let high = a.sorted()[a.count*9/10]
+        let low = b.sorted()[b.count*9/10]
+        var run = 0
+        for i in 0..<min(a.count,b.count) {
+            let near = b[max(0,i-2)...min(b.count-1,i+2)].max() ?? 0
+            run = a[i] > high*0.10 && near < low*0.04 ? run+1 : 0
+            if run >= 4 { return String(format: "Possible output dip near %.2f s", Double(i-3)*0.02) }
+        }
+        return "No sustained output dip detected"
     }
 }

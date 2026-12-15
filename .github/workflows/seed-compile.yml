@@ -1,5 +1,5 @@
 name: Seed native compile
-run-name: Seed Tiny iPhone preview on macOS 26
+run-name: Seed Test 2 iPhone preview on macOS 26
 on:
   push:
     paths:
@@ -46,7 +46,7 @@ jobs:
           lib="$PWD/ort/runtimes/osx-arm64/native"
           ln -s libonnxruntime.dylib "$lib/libonnxruntime.1.22.0.dylib"
           clang++ -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
-          swiftc -O -import-objc-header Bridge.h main.swift SeedEngine.swift Bridge.o -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../SeedCheck
+          swiftc -O -import-objc-header Bridge.h main.swift SeedEngine.swift Reference.swift Bridge.o -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../SeedCheck
           otool -L ../SeedCheck
       - uses: actions/download-artifact@v4
         with:
@@ -69,12 +69,12 @@ jobs:
           test ! -d "$app/_CodeSignature"
           lipo "$app/SeedLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-Seed-Tiny-unsigned.ipa Payload
-          unzip -tq VoiceShift-Seed-Tiny-unsigned.ipa
+          zip -qr VoiceShift-Seed-Test2-unsigned.ipa Payload
+          unzip -tq VoiceShift-Seed-Test2-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-Seed-Tiny-unsigned
-          path: VoiceShift-Seed-Tiny-unsigned.ipa
+          name: VoiceShift-Seed-Test2-unsigned
+          path: VoiceShift-Seed-Test2-unsigned.ipa
           compression-level: 0
           retention-days: 7
           if-no-files-found: error

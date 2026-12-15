@@ -11,3 +11,13 @@ func signal(_ frequency: Double) -> [Float] {
 let start = Date()
 let output = try engine.convert(source: signal(135), reference: signal(205), steps: 5) { print($0) }
 print("PASS Seed native runtime", output.count, Date().timeIntervalSince(start))
+
+var phrase = signal(155)
+for i in 22050..<44100 { phrase[i] *= 0.2 }
+let lifted = Levels.lift(phrase)
+precondition(abs(lifted[33000]) > abs(phrase[33000]))
+precondition(Levels.check(phrase,phrase).hasPrefix("No"))
+var dropped = phrase
+for i in 55000..<65000 { dropped[i] = 0 }
+precondition(Levels.check(phrase,dropped).hasPrefix("Possible"))
+print("PASS quiet lift and output dip detection")
