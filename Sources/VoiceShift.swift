@@ -55,8 +55,8 @@ private struct Take {
         playDB = try SpeechLevel(playback).db
     }
 
-    static func example(_ voice: Voice) throws -> Take {
-        guard let url = Bundle.main.url(forResource: voice.rawValue, withExtension: "f32") else {
+    static func example(_ voice: Voice, softer: Bool) throws -> Take {
+        guard let url = Bundle.main.url(forResource: voice.rawValue + (softer ? "Soft" : ""), withExtension: "f32") else {
             throw ProbeError.invalidAudio
         }
         let bytes = try Data(contentsOf: url)
@@ -79,11 +79,11 @@ private func prepareSpeech(_ samples: [Float]) -> [Float] {
     }
 }
 
-private func render(_ samples: [Float], input: SpeechLevel, voice: Voice) throws -> Take {
+private func render(_ samples: [Float], input: SpeechLevel, voice: Voice, softer: Bool) throws -> Take {
     let gain = input.gain(target: 0.055, limit: 5)
     let scaled = samples.map { $0 * gain }
     let padded = scaled + [Float](repeating: 0, count: modelFrames - frames)
-    let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded, alternate: voice == .usa)
+    let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded, alternate: voice == .usa, softer: softer)
     let result = Array(converted.prefix(frames))
     guard result != scaled, result != samples else { throw ProbeError.invalidAudio }
     return try Take(result)
@@ -135,6 +135,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
 
 @MainActor private final class Probe: ObservableObject {
     let reader = LocalReader()
+    @Published var softer = true
     @Published var reading = false
     @Published var status = "Ready"
     @Published var busy = false
@@ -181,16 +182,6 @@ private enum ProbeError: Error { case capture, invalidAudio }
             guard id == generation else { return }
             defer { if id == generation { closeAudio(); busy = false } }
             guard allowed else { status = "Allow microphone access in Settings."; return }
-            if reading {
-                status = "Checking offline speech access…"
-                let ok = await reader.authorize()
-                guard id == generation else { return }
-                guard ok else { status = "Allow Speech Recognition in Settings or choose Direct."; return }
-                guard reader.available(), reader.selected != nil else {
-                    status = "Offline recognition or playback is unavailable for this language. Use Direct instead."
-                    return
-                }
-            }
             do {
                 try session.setCategory(.record, mode: .default)
                 try session.setActive(true)
@@ -226,21 +217,18 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 if reading {
                     status = "Recognizing on this iPhone…"
                     let gain = inputLevel.gain(target: 0.065, limit: 5)
-                    reader.recognize(samples.map { $0 * gain }) { [weak self] message in
-                        guard let self, self.generation == id else { return }
-                        self.status = message
-                        self.busy = false
-                    }
-                    while busy && id == generation {
-                        try await Task.sleep(for: .milliseconds(100))
-                    }
+                    let words = await reader.recognize(samples.map { $0 * gain })
+                    guard id == generation else { return }
+                    reader.text = words
+                    status = words.isEmpty ? "No words recognized. You can type a correction." : "Review the words, then play."
                     return
                 }
+                let soft = softer
                 var rendered = [Voice: Take]()
                 for option in Voice.allCases {
                     status = "Converting locally · " + option.title
                     let take = try await Task.detached(priority: .userInitiated) {
-                        try autoreleasepool { try render(samples, input: inputLevel, voice: option) }
+                        try autoreleasepool { try render(samples, input: inputLevel, voice: option, softer: soft) }
                     }.value
                     guard id == generation else { return }
                     rendered[option] = take
@@ -257,20 +245,39 @@ private enum ProbeError: Error { case capture, invalidAudio }
 
     func play(example: Bool = false) {
         guard !busy else { return }
-        let take = example ? (try? Take.example(voice)) : preview
+        let take = example ? (try? Take.example(voice, softer: softer)) : preview
         guard let preview = take?.audio else { status = "Clip unavailable"; return }
-        guard
+        startPlayback(preview)
+    }
+
+    func revoice(_ words: String) {
+        guard !busy else { return }
+        guard words.utf16.count <= 600 else { status = "Please use a shorter sentence."; return }
+        busy = true
+        status = "Generating speech locally…"
+        let id = generation
+        task = Task {
+            let samples = await reader.synthesize(words)
+            guard generation == id else { return }
+            guard let samples else { status = "Speech generation failed. Check the text."; busy = false; return }
+            status = "Playing revoiced speech"
+            startPlayback(samples)
+        }
+    }
+
+    private func startPlayback(_ preview: [Float]) {
+        guard !preview.isEmpty,
               let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(frames))
-        else { return }
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(preview.count))
+        else { busy = false; status = "Playback unavailable"; return }
         busy = true
         let id = generation
         do {
             try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
-            buffer.frameLength = UInt32(frames)
+            buffer.frameLength = UInt32(preview.count)
             preview.withUnsafeBufferPointer {
-                buffer.floatChannelData![0].update(from: $0.baseAddress!, count: frames)
+                buffer.floatChannelData![0].update(from: $0.baseAddress!, count: preview.count)
             }
             let node = AVAudioPlayerNode()
             player = node
@@ -282,6 +289,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                     guard let self, self.generation == id else { return }
                     self.closeAudio()
                     self.busy = false
+                    if self.reading { self.status = "Ready" }
                 }
             }
             node.play()
@@ -295,7 +303,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("VoiceShift · V5") {
+                Section("VoiceShift · V6") {
                     Picker("Method", selection: $probe.reading) {
                         Text("Direct").tag(false)
                         Text("Revoice").tag(true)
@@ -303,7 +311,7 @@ struct ContentView: View {
                     .onChange(of: probe.reading) { _, _ in probe.reset() }
                 }
                 if probe.reading {
-                    ReaderSettings(reader: probe.reader, busy: probe.busy)
+                    ReaderSettings(reader: probe.reader, busy: probe.busy, play: probe.revoice)
                 } else {
                 Section("OpenVoice V2 · Stock voices") {
                     Picker("Voice", selection: $probe.voice) {
@@ -311,6 +319,12 @@ struct ContentView: View {
                             Text(option.title).tag(option)
                         }
                     }.pickerStyle(.segmented).disabled(probe.busy)
+                    Picker("Conversion", selection: $probe.softer) {
+                        Text("Softer · 80%").tag(true)
+                        Text("Original · 100%").tag(false)
+                    }.pickerStyle(.segmented).disabled(probe.busy)
+                    .onChange(of: probe.softer) { _, _ in probe.reset() }
+                    Text("Softer keeps more of your vocal tone. Changing strength clears the take.").font(.footnote)
                     Button("Play " + probe.voice.title + " example") { probe.play(example: true) }.disabled(probe.busy)
                     Text("Speak Hindi or English directly. India and US are voice presets. The examples use prerecorded speech.").font(.footnote)
                 }

@@ -32,12 +32,13 @@ class Convert(torch.nn.Module):
         basis = torch.fft.rfft(torch.eye(1024),dim=1).T
         self.register_buffer("kernel", (torch.cat([basis.real,basis.imag])*torch.hann_window(1024)).unsqueeze(1))
         self.register_buffer("noise",torch.randn(1,192,431)*0.3)
-    def forward(self,audio,style):
+    def forward(self,audio,style,strength):
         x = F.pad(audio,(384,384),mode="reflect")
         re, im = F.conv1d(x,self.kernel,stride=256).chunk(2,1)
         spec = torch.sqrt(re*re+im*im+1e-6)
         src = self.model.ref_enc(spec.transpose(1,2).contiguous()).unsqueeze(-1)
         tgt = self.india + style*(self.us-self.india)
+        tgt = tgt + (1.0-strength)*(src-tgt)
         mask = torch.ones((1,1,431))
         enc = self.model.enc_q
         zero = torch.zeros_like(src)
@@ -55,22 +56,27 @@ samples,sr=sf.read(sorted(pathlib.Path("test_wavs").rglob("*.wav"))[0],always_2d
 samples=resample_poly(samples.mean(1),22050,sr)[:110250]
 audio=torch.tensor(np.pad(samples,(0,n-len(samples))),dtype=torch.float32).reshape(1,1,n)
 style=torch.zeros(1,1,1)
+full=torch.ones_like(style)
 with torch.no_grad():
-    ref=model(audio,style)
+    ref=model(audio,style,full)
     assert ref.shape==audio.shape and torch.isfinite(ref).all() and ref.std()>1e-5
     commons.fused_add_tanh_sigmoid_multiply=gate
-    torch.testing.assert_close(model(audio,style),ref)
-    traced=torch.jit.trace(model,(audio,style),check_trace=False)
+    torch.testing.assert_close(model(audio,style,full),ref)
+    traced=torch.jit.trace(model,(audio,style,full),check_trace=False)
     skip=sys.platform!="darwin"
-    ml=ct.convert(traced,inputs=[ct.TensorType(name="audio",shape=audio.shape),ct.TensorType(name="style",shape=style.shape)],
+    ml=ct.convert(traced,inputs=[ct.TensorType(name="audio",shape=audio.shape),ct.TensorType(name="style",shape=style.shape),ct.TensorType(name="strength",shape=full.shape)],
                   outputs=[ct.TensorType(name="converted")],minimum_deployment_target=ct.target.iOS18,
                   compute_precision=ct.precision.FLOAT32,compute_units=ct.ComputeUnit.CPU_ONLY,skip_model_load=True)
-    for i,name in enumerate(["India","US"]):
-        selector=style+i
-        expected=model(audio,selector).numpy()
+    for i,name in enumerate(["India","US","IndiaSoft","USSoft"]):
+        selector=style+(i%2)
+        strength=full if i<2 else full*0.8
+        expected=model(audio,selector,strength).numpy()
+        if i>=2:
+            original=np.load(name[:-4]+".npz")["expected"]
+            assert not np.allclose(expected,original)
         assert np.isfinite(expected).all() and np.std(expected)>1e-5 and not np.allclose(expected,audio.numpy())
         if i: assert not np.allclose(expected,ref.numpy())
-        np.savez(name+".npz",audio=audio.numpy(),style=selector.numpy(),expected=expected)
+        np.savez(name+".npz",audio=audio.numpy(),style=selector.numpy(),strength=strength.numpy(),expected=expected)
         expected.reshape(-1)[:110250].astype("<f4").tofile(name+".f32")
         sf.write(name+".wav",expected.reshape(-1)[:110250],22050)
     ml.save("Tone.mlpackage")
@@ -82,10 +88,10 @@ if not skip:
 import numpy as np
 import coremltools as ct
 ml = ct.models.MLModel("Tone.mlpackage", compute_units=ct.ComputeUnit.CPU_ONLY)
-for name in ("India", "US"):
+for name in ("India", "US","IndiaSoft","USSoft"):
     data = np.load(name+".npz")
     expected = data["expected"]
-    actual = ml.predict({"audio":data["audio"],"style":data["style"]})["converted"]
+    actual = ml.predict({"audio":data["audio"],"style":data["style"],"strength":data["strength"]})["converted"]
     assert actual.shape == expected.shape and np.isfinite(actual).all()
     error = np.linalg.norm(actual-expected)/np.linalg.norm(expected)
     print("relative waveform error",name,error,flush=True)

@@ -8,6 +8,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -23,8 +26,10 @@ jobs:
             sha256sum current.tar.bz2
             tar xjf current.tar.bz2
           done
-          find . -maxdepth 2 -type f | sort
+          python tools/encode_tokens.py sherpa-onnx-whisper-small/small-tokens.txt
           python - <<'PY'
+          def words(s):
+              return bytes.fromhex(s.result.text).decode('utf8',errors='replace')
           import sherpa_onnx as so, glob, numpy as np, soundfile as sf
           d='sherpa-onnx-whisper-small/small-'
           for lang,phrase in [('hi','नमस्ते आप कैसे हैं आज हम बाजार जा रहे हैं।'),('en','Hello, how are you doing today?')]:
@@ -42,19 +47,19 @@ jobs:
                   q=r.create_stream()
                   q.accept_waveform(b.sample_rate,b.samples)
                   r.decode_stream(q)
-                  print("mixed decoded",q.result.text,flush=True)
+                  print("mixed decoded",words(q),flush=True)
               for source in ([a,b] if lang=='hi' else [a]):
                   from scipy.signal import resample_poly
                   for extra in (0.4,):
                       q=r.create_stream()
-                      x=resample_poly(np.asarray(source.samples),320,441)
-                      q.accept_waveform(16000,np.pad(x,(int(16000*extra),192000)))
+                      x=np.asarray(source.samples)
+                      q.accept_waveform(22050,np.pad(x,(8820,264600)))
                       r.decode_stream(q)
-                      print("padded",lang,extra,q.result.text, q.result.tokens,flush=True)
+                      print("padded",lang,extra,words(q),flush=True)
               s=r.create_stream()
               s.accept_waveform(a.sample_rate,a.samples)
               r.decode_stream(s)
-              print('decoded',s.result.text,flush=True)
+              print('decoded',words(s),flush=True)
           PY
       - uses: actions/upload-artifact@v4
         with:

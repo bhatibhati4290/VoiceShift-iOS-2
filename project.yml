@@ -12,5 +12,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.prototype
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Test local microphone capture."
-        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Revoice transcribes your five-second clip on this iPhone to read it in another voice."
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/SpeechBridge.h
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Native"
+        OTHER_LDFLAGS: "$(inherited) $(SRCROOT)/Native/libsherpa-onnx.a $(SRCROOT)/Native/onnxruntime.a -lc++ -lz -framework Foundation -framework Accelerate -framework CoreML"
         SWIFT_VERSION: "5.0"

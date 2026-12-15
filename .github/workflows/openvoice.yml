@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/openvoice.yml'
       - 'tools/export_openvoice.py'
+      - 'tools/bundle_speech.sh'
       - 'Sources/**'
       - 'project.yml'
 permissions:
@@ -16,7 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,6 +66,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -eu
+          bash tools/bundle_speech.sh
           brew install xcodegen
           xcodegen generate
           xcodebuild -project VoiceShift.xcodeproj -scheme VoiceShift -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
@@ -74,15 +76,20 @@ jobs:
           xcrun coremlcompiler compile ov/Tone.mlpackage "$app"
           test -s "$app/Tone.mlmodelc/weights/weight.bin"
           cp ov/LICENSE "$app/OpenVoice-LICENSE.txt"
-          for preset in India US; do
+          cp -R SpeechAssets "$app/"
+          for file in small-encoder.int8.onnx small-decoder.int8.onnx small-tokens.txt hi/model.onnx en/model.onnx espeak-ng-data/phontab; do
+            test -s "$app/SpeechAssets/$file"
+          done
+          for preset in India US IndiaSoft USSoft; do
             test "$(wc -c < "ov/$preset.f32")" -eq 441000
             cp "ov/$preset.f32" "$app/"
           done
-          zip -qr VoiceShift-V5-unsigned.ipa Payload
+          zip -qr VoiceShift-V6-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: VoiceShift-V5
-          path: VoiceShift-V5-unsigned.ipa
+          compression-level: 0
+          name: VoiceShift-V6
+          path: VoiceShift-V6-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
