@@ -1,0 +1,40 @@
+import Foundation
+import AVFoundation
+
+func sample(_ seconds: Int, silent: Bool = false) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    let rate = 48000
+    let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2)!
+    let file = try AVAudioFile(forWriting: url, settings: format.settings)
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(seconds * rate))!
+    buffer.frameLength = buffer.frameCapacity
+    for i in 0..<(seconds * rate) {
+        let t = Double(i) / Double(rate)
+        let x = silent ? Float.zero : Float(sin(2.0 * Double.pi * 180.0 * t) * 0.25)
+        buffer.floatChannelData![0][i] = x
+        buffer.floatChannelData![1][i] = x * 0.8
+    }
+    try file.write(from: buffer)
+    return url
+}
+
+func check() throws {
+    let short = try sample(9)
+    let quiet = try sample(10, silent: true)
+    let valid = try sample(10)
+    defer { for url in [short,quiet,valid] { try? FileManager.default.removeItem(at: url) } }
+    do { _ = try VoiceProfile.fromFile(short); fatalError("Short input accepted") }
+    catch ProfileFailure.tooShort {}
+    do { _ = try VoiceProfile.fromFile(quiet); fatalError("Silent input accepted") }
+    catch ProfileFailure.weak {}
+    let bytes = try VoiceProfile.fromFile(valid)
+    precondition(bytes.count == 1024)
+    let engine = try NeuralVoiceEngine(sampleCount: 431 * 256)
+    let data = try Data(contentsOf: URL(fileURLWithPath: "ov/India.f32"))
+    var x = [Float](repeating: 0, count: 431 * 256)
+    _ = x.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+    let output = try engine.convert(x, preset: "Custom", amount: 0.8, custom: bytes)
+    precondition(output.count == x.count && output != x && output.contains { abs($0) > 0.0001 })
+    print("PASS Swift profile import, duration, silence and custom conversion")
+}
+try check()

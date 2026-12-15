@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import UniformTypeIdentifiers
 
 @main struct VoiceShiftApp: App {
     var body: some Scene { WindowGroup { ContentView() } }
@@ -35,6 +36,7 @@ private struct SpeechLevel {
 }
 
 private enum Voice: String, CaseIterable {
+    case custom = "Custom"
     case india = "India"
     case us = "US"
     case nova = "Nova"
@@ -59,8 +61,8 @@ private struct Take {
         playDB = try SpeechLevel(playback).db
     }
 
-    static func example(_ voice: Voice, softer: Bool) throws -> Take {
-        guard let url = Bundle.main.url(forResource: voice.rawValue + (softer ? "Soft" : ""), withExtension: "f32") else {
+    static func example(_ voice: Voice, suffix: String) throws -> Take {
+        guard let url = Bundle.main.url(forResource: voice.rawValue + suffix, withExtension: "f32") else {
             throw ProbeError.invalidAudio
         }
         let bytes = try Data(contentsOf: url)
@@ -83,11 +85,11 @@ private func prepareSpeech(_ samples: [Float]) -> [Float] {
     }
 }
 
-private func render(_ samples: [Float], input: SpeechLevel, voice: Voice, softer: Bool) throws -> Take {
+private func render(_ samples: [Float], input: SpeechLevel, voice: Voice, percent: Int, profile: Data?) throws -> Take {
     let gain = input.gain(target: 0.055, limit: 5)
     let scaled = samples.map { $0 * gain }
     let padded = scaled + [Float](repeating: 0, count: modelFrames - frames)
-    let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded, preset: voice.rawValue, softer: softer)
+    let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded, preset: voice.rawValue, amount: Float(percent)/100, custom: profile)
     let result = Array(converted.prefix(frames))
     guard result != scaled, result != samples else { throw ProbeError.invalidAudio }
     return try Take(result)
@@ -97,10 +99,12 @@ private func render(_ samples: [Float], input: SpeechLevel, voice: Voice, softer
 private final class Clip {
     let pcm: AVAudioPCMBuffer
     let complete = DispatchSemaphore(value: 0)
-    init?(_ rate: Double) {
+    let requested: Int
+    init?(_ rate: Double, seconds: Int) {
+        requested = seconds * 22050
         guard rate > 0, rate <= 384000,
               let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(rate * 5.05))
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(rate * (Double(seconds) + 0.05)))
         else { return nil }
         pcm = buffer
     }
@@ -119,7 +123,7 @@ private final class Clip {
     func window() throws -> [Float] {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
               let converter = AVAudioConverter(from: pcm.format, to: format),
-              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 114000)
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(requested + 4000))
         else { throw ProbeError.capture }
         var sent = false
         var error: NSError?
@@ -129,16 +133,80 @@ private final class Clip {
             flag.pointee = .haveData
             return pcm
         }
-        guard status != .error, output.frameLength >= UInt32(frames),
+        guard status != .error, output.frameLength >= UInt32(requested),
               let data = output.floatChannelData?[0] else { throw ProbeError.capture }
-        return Array(UnsafeBufferPointer(start: data, count: frames))
+        return Array(UnsafeBufferPointer(start: data, count: requested))
     }
 }
 
 private enum ProbeError: Error { case capture, invalidAudio }
 
 @MainActor private final class Probe: ObservableObject {
-    @Published var softer = true
+    @Published var percent = 80
+    var suffix: String { percent == 65 ? "Gentle" : (percent == 80 ? "Soft" : "") }
+    @Published private(set) var profile: Data?
+    @Published private(set) var saved = false
+    @Published private(set) var stored = false
+    private static var profileURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("custom.voice")
+    }
+    init() {
+        stored = FileManager.default.fileExists(atPath: Self.profileURL.path)
+        if let bytes = try? Data(contentsOf: Self.profileURL), bytes.count == 1024,
+           bytes.withUnsafeBytes({ data in (0..<256).allSatisfy { data.loadUnaligned(fromByteOffset: $0 * 4, as: Float.self).isFinite } }) {
+            profile = bytes
+            saved = true
+            voice = .custom
+        }
+    }
+    func saveProfile() {
+        guard let profile else { return }
+        do {
+            var folder = Self.profileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try folder.setResourceValues(flags)
+            try profile.write(to: Self.profileURL, options: [.atomic, .completeFileProtection])
+            saved = true
+            stored = true
+            status = "Profile saved on this phone."
+        } catch { status = "Unable to save. The preview is still available." }
+    }
+    func removeProfile() {
+        do {
+            if stored { try FileManager.default.removeItem(at: Self.profileURL) }
+            voice = .nova
+            profile = nil
+            stored = false
+            saved = false
+            takes = takes.filter { !$0.key.hasPrefix(Voice.custom.rawValue) }
+            status = "Custom profile cleared."
+        } catch { status = "Could not delete the saved profile." }
+    }
+    func useProfile(_ bytes: Data) {
+        profile = bytes
+        saved = false
+        takes = takes.filter { !$0.key.hasPrefix(Voice.custom.rawValue) }
+        voice = .custom
+        status = "Custom voice ready. Record a phrase or use your current take."
+    }
+    func importVoice(_ url: URL) {
+        guard !busy else { return }
+        busy = true
+        status = "Building voice profile…"
+        let id = generation
+        task = Task {
+            defer { if generation == id { busy = false } }
+            do {
+                let bytes = try await Task.detached(priority: .userInitiated) {
+                    try VoiceProfile.fromFile(url)
+                }.value
+                guard generation == id else { return }
+                useProfile(bytes)
+            } catch { if generation == id { status = error.localizedDescription } }
+        }
+    }
     @Published var status = "Ready"
     @Published var busy = false
     @Published var micDB: Int?
@@ -146,7 +214,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     @Published private var takes = [String: Take]()
     @Published private var signal: [Float]?
     var hasTake: Bool { signal != nil }
-    var key: String { voice.rawValue + (softer ? "Soft" : "") }
+    var key: String { voice.rawValue + suffix }
     var preview: Take? { takes[key] }
     @Published var route = ""
     private let session = AVAudioSession.sharedInstance()
@@ -177,8 +245,11 @@ private enum ProbeError: Error { case capture, invalidAudio }
         status = "Ready"
     }
 
-    func record() {
-        reset()
+    func record(reference: Bool = false) {
+        guard !busy else { return }
+        if reference { generation = UUID() } else { reset() }
+        let seconds = reference ? 15 : 5
+        let ticks = (seconds + 3) * 20
         busy = true
         status = "Checking microphone access…"
         let id = generation
@@ -194,19 +265,27 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 let input = engine.inputNode
                 let format = input.outputFormat(forBus: 0)
                 guard format.channelCount > 0, !format.isInterleaved,
-                      let clip = Clip(format.sampleRate) else { throw ProbeError.capture }
+                      let clip = Clip(format.sampleRate, seconds: seconds) else { throw ProbeError.capture }
                 input.installTap(onBus: 0, bufferSize: 1024, format: format, block: clip.tap())
                 tapped = true
                 try engine.start()
-                for tick in 0..<140 {
-                    if tick % 20 == 0 { status = tick < 100 ? "Speak now · \(5 - tick / 20) s" : "Finishing capture…" }
+                for tick in 0..<ticks {
+                    if tick % 20 == 0 { status = tick < seconds * 20 ? "Speak now · \(seconds - tick / 20) s" : "Finishing capture…" }
                     try await Task.sleep(for: .milliseconds(50))
                     guard id == generation else { return }
                     if clip.complete.wait(timeout: .now()) == .success { break }
-                    if tick == 139 { throw ProbeError.capture }
+                    if tick == ticks - 1 { throw ProbeError.capture }
                 }
                 closeAudio()
                 let raw = try clip.window()
+                if reference {
+                    status = "Building voice profile…"
+                    let bytes = try await Task.detached(priority: .userInitiated) {
+                        try VoiceProfile.extract(raw)
+                    }.value
+                    if generation == id { useProfile(bytes) }
+                    return
+                }
                 let rawLevel = try SpeechLevel(raw)
                 micDB = rawLevel.db
                 if raw.lazy.filter({ abs($0) >= 0.995 }).prefix(40).count == 40 {
@@ -225,23 +304,25 @@ private enum ProbeError: Error { case capture, invalidAudio }
             } catch NeuralVoiceEngine.EngineError.missingModel {
                 if id == generation { status = "Microphone works. No model installed." }
             } catch {
-                if id == generation { status = "Test stopped. No audio available. \(error)" }
+                if id == generation { status = error.localizedDescription }
             }
         }
     }
 
     func play(example: Bool = false) {
         guard !busy else { return }
-        let take = example ? (try? Take.example(voice, softer: softer)) : preview
+        let take = example ? (try? Take.example(voice, suffix: suffix)) : preview
         guard let preview = take?.audio else { status = "Clip unavailable"; return }
         startPlayback(preview)
     }
 
     private func convert(_ samples: [Float], id: UUID) async throws {
-        let option = voice, soft = softer, target = key
+        let option = voice, amount = percent, target = key
+        let custom = option == .custom ? profile : nil
+        if option == .custom && custom == nil { throw ProfileFailure.missing }
         status = "Converting · " + option.title
         let take = try await Task.detached(priority: .userInitiated) {
-            try autoreleasepool { try render(samples, input: SpeechLevel(samples), voice: option, softer: soft) }
+            try autoreleasepool { try render(samples, input: SpeechLevel(samples), voice: option, percent: amount, profile: custom) }
         }.value
         guard generation == id else { return }
         takes[target] = take
@@ -298,24 +379,49 @@ private enum ProbeError: Error { case capture, invalidAudio }
 }
 
 struct ContentView: View {
+    @State private var choosingFile = false
+    @State private var confirmDelete = false
+    @State private var confirmReplace = false
     @StateObject private var probe = Probe()
     @Environment(\.scenePhase) private var phase
     var body: some View {
         NavigationStack {
             List {
-                Section("Direct · V7") {
+                Section("Direct · V8") {
                     Picker("Voice", selection: $probe.voice) {
-                        ForEach(Voice.allCases, id: \.self) { option in
+                        ForEach(Voice.allCases.filter { $0 != .custom || probe.profile != nil }, id: \.self) { option in
                             Text(option.title).tag(option)
                         }
                     }.pickerStyle(.menu).disabled(probe.busy)
-                    Picker("Conversion", selection: $probe.softer) {
-                        Text("Softer · 80%").tag(true)
-                        Text("Original · 100%").tag(false)
+                    Picker("Conversion", selection: $probe.percent) {
+                        Text("65%").tag(65)
+                        Text("80%").tag(80)
+                        Text("100%").tag(100)
                     }.pickerStyle(.segmented).disabled(probe.busy)
-                    Text("Try Nova at 80% or Rowan at 100%. Softer preserves more of your own voice.").font(.footnote)
-                    Button("Play example · " + probe.voice.title) { probe.play(example: true) }.disabled(probe.busy)
+                    Text("65% keeps more of your own tone. 100% applies the full target voice.").font(.footnote)
+                    if probe.voice != .custom {
+                        Button("Play example · " + probe.voice.title) { probe.play(example: true) }.disabled(probe.busy)
+                    }
                 }
+                Section("Custom voice") {
+                    Text("Use your own voice or a speaker who gave permission. Choose a clean 10–30 second clip with one speaker and no music. Longer files use the first 30 seconds.").font(.footnote)
+                    Button("Import audio from Files") { choosingFile = true }
+                    Button("Record 15-second reference") { probe.record(reference: true) }
+                    if probe.profile != nil {
+                        if probe.saved {
+                            Label("Saved on this phone", systemImage: "checkmark.circle")
+                        } else {
+                            Button(probe.stored ? "Replace saved profile" : "Save profile on this phone") {
+                                if probe.stored { confirmReplace = true } else { probe.saveProfile() }
+                            }
+                            Text(probe.stored ? "Your previous saved profile remains until replaced or deleted." : "This profile is temporary until you save it.").font(.footnote)
+                        }
+                    }
+                    if probe.profile != nil || probe.stored {
+                        Button("Remove custom voice", role: .destructive) { confirmDelete = true }
+                    }
+                    Text("The app only saves a voice profile if you choose Save. Reference audio is not copied to storage.").font(.footnote)
+                }.disabled(probe.busy)
                 Section("Compare one recording") {
                     Text(probe.status)
                     Button(probe.hasTake ? "Replace recording · 5 s" : "Record 5 seconds") { probe.record() }.disabled(probe.busy)
@@ -323,7 +429,7 @@ struct ContentView: View {
                         Button("Play my clip · " + probe.voice.title) { probe.listen() }.disabled(probe.busy)
                         Text("Switch voice or strength and tap Play my clip again. Each version is converted once.").font(.footnote)
                     }
-                    Button("Stop and clear", role: .destructive) { probe.reset() }
+                    Button("Stop and clear take", role: .destructive) { probe.reset() }
                 }
                 if !probe.route.isEmpty {
                     Section("Peak levels") {
@@ -338,6 +444,18 @@ struct ContentView: View {
                     Text("Speak Hindi, English or a mix. No transcription is needed. The presets change vocal tone, not the language. Only converted audio plays. The five-second input and converted versions stay in memory until you clear, replace, or background the app. No call audio is routed.")
                 }
             }.navigationTitle("VoiceShift Direct")
+        }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.audio]) { result in
+            switch result {
+            case .success(let url): probe.importVoice(url)
+            case .failure(let error): probe.status = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Replace the saved profile?", isPresented: $confirmReplace) {
+            Button("Replace", role: .destructive) { probe.saveProfile() }
+        }
+        .confirmationDialog("Remove the preview and any saved custom voice?", isPresented: $confirmDelete) {
+            Button("Remove", role: .destructive) { probe.removeProfile() }
         }
         .onChange(of: phase) { _, next in if next == .background { probe.reset() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in probe.reset() }

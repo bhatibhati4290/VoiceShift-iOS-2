@@ -30,11 +30,13 @@ class Convert(torch.nn.Module):
         basis = torch.fft.rfft(torch.eye(1024),dim=1).T
         self.register_buffer("kernel", (torch.cat([basis.real,basis.imag])*torch.hann_window(1024)).unsqueeze(1))
         self.register_buffer("noise",torch.randn(1,192,431)*0.3)
-    def forward(self,audio,style,strength):
+    def profile(self,audio):
         x = F.pad(audio,(384,384),mode="reflect")
         re, im = F.conv1d(x,self.kernel,stride=256).chunk(2,1)
         spec = torch.sqrt(re*re+im*im+1e-6)
-        src = self.model.ref_enc(spec.transpose(1,2).contiguous()).unsqueeze(-1)
+        return self.model.ref_enc(spec.transpose(1,2).contiguous()).unsqueeze(-1)
+    def forward(self,audio,style,strength):
+        src = self.profile(audio)
         tgt = style
         tgt = tgt + (1.0-strength)*(src-tgt)
         mask = torch.ones((1,1,431))
@@ -58,7 +60,7 @@ def voice(key):
     return weights("base_speakers/ses/"+key+".pth").reshape(1,256,1).float()
 style=voice("en-india")
 full=torch.ones(1,1,1)
-variants = [(name+suffix,key,suffix) for suffix in ("","Soft") for name,key in presets.items()]
+variants = [(name+suffix,key,suffix) for suffix in ("","Soft","Gentle") for name,key in presets.items()]
 with torch.no_grad():
     ref=model(audio,style,full)
     assert ref.shape==audio.shape and torch.isfinite(ref).all() and ref.std()>1e-5
@@ -72,10 +74,10 @@ with torch.no_grad():
     for i,(name,key,suffix) in enumerate(variants):
         selector=voice(key)
         if not suffix: selector.numpy().astype("<f4").tofile(name+".voice")
-        strength=full if not suffix else full*0.8
+        strength=full*{"":1.0,"Soft":0.8,"Gentle":0.65}[suffix]
         expected=model(audio,selector,strength).numpy()
         if suffix:
-            original=np.load(name[:-4]+".npz")["expected"]
+            original=np.load(name.removesuffix(suffix)+".npz")["expected"]
             assert not np.allclose(expected,original)
         assert np.isfinite(expected).all() and np.std(expected)>1e-5 and not np.allclose(expected,audio.numpy())
         if i: assert not np.allclose(expected,ref.numpy())
@@ -83,6 +85,39 @@ with torch.no_grad():
         expected.reshape(-1)[:110250].astype("<f4").tofile(name+".f32")
         sf.write(name+".wav",expected.reshape(-1)[:110250],22050)
     ml.save("Tone.mlpackage")
+
+    # Export the same reference encoder for local user-supplied audio.
+    class Profile(torch.nn.Module):
+        def __init__(self,base):
+            super().__init__()
+            self.base=base
+        def forward(self,audio):
+            return self.base.profile(audio)
+    encoder=Profile(model).eval()
+    traced_profile=torch.jit.trace(encoder,(audio,),check_trace=False)
+    em=ct.convert(traced_profile, inputs=[ct.TensorType(name="audio",shape=audio.shape)],
+        outputs=[ct.TensorType(name="embedding")],minimum_deployment_target=ct.target.iOS18,
+        compute_precision=ct.precision.FLOAT32,compute_units=ct.ComputeUnit.CPU_ONLY,skip_model_load=True)
+    em.save("Profile.mlpackage")
+    # Two distinct segments from the same public recording. No user recordings enter CI.
+    clips=[]
+    for f in sorted(pathlib.Path("test_wavs").rglob("*.wav"))[1:]:
+        x,sr=sf.read(f,always_2d=True)
+        x=resample_poly(x.mean(1),22050,sr)
+        if len(x)>=220500:
+            clips=[x[:110250],x[110250:220500]]
+            break
+    if not clips:
+        clips=[samples, samples[::-1].copy()]
+    windows=torch.stack([torch.tensor(np.pad(x,(0,n-len(x))),dtype=torch.float32).reshape(1,1,n) for x in clips])
+    target=torch.stack([encoder(w) for w in windows]).mean(0)
+    assert target.shape==(1,256,1) and torch.isfinite(target).all() and target.std()>1e-6
+    np.save("windows.npy",windows.numpy())
+    for i,amount in enumerate([0.65,0.8,1.0]):
+        strength=full*amount
+        expected=model(audio,target,strength).numpy()
+        assert np.isfinite(expected).all() and np.std(expected)>1e-5 and not np.allclose(expected,audio.numpy())
+        np.savez("Custom"+str(i)+".npz",audio=audio.numpy(),style=target.numpy(),strength=strength.numpy(),expected=expected)
 
 if not skip:
     # Core ML prediction and PyTorch execution must not share native thread state.
@@ -92,11 +127,18 @@ import numpy as np
 import coremltools as ct
 ml = ct.models.MLModel("Tone.mlpackage", compute_units=ct.ComputeUnit.CPU_ONLY)
 import pathlib
+enc=ct.models.MLModel("Profile.mlpackage",compute_units=ct.ComputeUnit.CPU_ONLY)
+profile=np.mean([enc.predict({"audio":w})["embedding"] for w in np.load("windows.npy")],axis=0)
+assert profile.shape==(1,256,1) and np.isfinite(profile).all()
 for datafile in sorted(pathlib.Path(".").glob("*.npz")):
     name=datafile.stem
     data = np.load(name+".npz")
     expected = data["expected"]
-    actual = ml.predict({"audio":data["audio"],"style":data["style"],"strength":data["strength"]})["converted"]
+    selected=data["style"]
+    if name.startswith("Custom"):
+        np.testing.assert_allclose(profile,selected,atol=0.001,rtol=0.01)
+        selected=profile
+    actual = ml.predict({"audio":data["audio"],"style":selected,"strength":data["strength"]})["converted"]
     assert actual.shape == expected.shape and np.isfinite(actual).all()
     error = np.linalg.norm(actual-expected)/np.linalg.norm(expected)
     print("relative waveform error",name,error,flush=True)

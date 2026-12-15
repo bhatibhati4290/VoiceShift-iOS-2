@@ -8,6 +8,7 @@ targets:
     platform: iOS
     sources:
       - Sources/VoiceShift.swift
+      - Sources/VoiceProfile.swift
       - Sources/NeuralVoiceEngine.swift
     settings:
       base:

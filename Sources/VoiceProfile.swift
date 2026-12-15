@@ -1,0 +1,97 @@
+import Foundation
+import AVFoundation
+import CoreML
+
+enum ProfileFailure: LocalizedError {
+    case tooShort, weak, invalid, missing
+    var errorDescription: String? {
+        switch self {
+        case .tooShort: return "Use at least 10 seconds of one person speaking."
+        case .weak: return "Too little clear speech. Try 15–30 seconds without long pauses, loud noise or clipping."
+        case .invalid: return "Could not read this sample. Try a WAV or M4A file."
+        case .missing: return "Voice profile encoder missing from this build."
+        }
+    }
+}
+
+enum VoiceProfile {
+    static let rate = 22050
+    static let size = 5 * rate
+    static let padded = 431 * 256
+
+    static func fromFile(_ url: URL) throws -> Data {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let input = file.processingFormat
+        let hz = input.sampleRate
+        guard hz >= 8000, hz <= 192000, input.channelCount > 0, input.channelCount <= 8 else { throw ProfileFailure.invalid }
+        guard Double(file.length) >= hz * 10 else { throw ProfileFailure.tooShort }
+        guard let output = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1),
+              let converter = AVAudioConverter(from: input, to: output),
+              let dest = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: AVAudioFrameCount(30 * rate + 1024)),
+              let source = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 8192)
+        else { throw ProfileFailure.invalid }
+        converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+        converter.downmix = true
+        var err: NSError?
+        var failed = false
+        let status = converter.convert(to: dest, error: &err) { count, flag in
+            do {
+                try file.read(into: source, frameCount: min(count, source.frameCapacity))
+                if source.frameLength > 0 {
+                    flag.pointee = .haveData
+                    return source
+                }
+            } catch { failed = true }
+            flag.pointee = .endOfStream
+            return nil
+        }
+        guard !failed, status != .error, let data = dest.floatChannelData?[0] else { throw ProfileFailure.invalid }
+        var values = Array(UnsafeBufferPointer(start: data, count: min(Int(dest.frameLength),30 * rate)))
+        // Account for fractional resampler delay only after checking source duration.
+        if values.count >= 2 * size - 512 && values.count < 2 * size {
+            values += Array(repeating: 0, count: 2 * size - values.count)
+        }
+        return try extract(values)
+    }
+
+    static func extract(_ audio: [Float]) throws -> Data {
+        guard audio.count >= 2 * size else { throw ProfileFailure.tooShort }
+        guard let url = Bundle.main.url(forResource: "Profile", withExtension: "mlmodelc") else { throw ProfileFailure.missing }
+        let config = MLModelConfiguration()
+        config.computeUnits = .cpuOnly
+        let model = try MLModel(contentsOf: url, configuration: config)
+        var total = [Float](repeating: 0, count: 256)
+        var accepted = 0
+        for index in 0..<min(6, audio.count / size) {
+            try Task.checkCancellation()
+            let part = audio[(index * size)..<((index+1) * size)]
+            guard part.allSatisfy({ $0.isFinite }),
+                  part.lazy.filter({ abs($0) >= 0.995 }).prefix(110).count < 110 else { continue }
+            let peak = part.reduce(Float.zero) { max($0, abs($1)) }
+            let threshold = max(Float(0.001), peak * 0.018)
+            let active = stride(from: part.startIndex, to: part.endIndex, by: 441).filter { start in
+                part[start..<(start + 441)].reduce(Float.zero) { $0 + $1 * $1 } > threshold * threshold * 441
+            }.count
+            guard active >= 60 else { continue }
+            let gain = min(8, 0.75 / peak)
+            let vector: [Float] = try autoreleasepool {
+                let array = try MLMultiArray(shape: [1,1,NSNumber(value:padded)], dataType: .float32)
+                let ptr = array.dataPointer.assumingMemoryBound(to: Float.self)
+                for (i,v) in part.enumerated() { ptr[i] = v * gain }
+                for i in size..<padded { ptr[i] = 0 }
+                let features = try MLDictionaryFeatureProvider(dictionary: ["audio": MLFeatureValue(multiArray:array)])
+                let out = try model.prediction(from: features)
+                guard let embedding = out.featureValue(for: "embedding")?.multiArrayValue, embedding.count == 256 else { throw ProfileFailure.invalid }
+                return (0..<256).map { embedding[$0].floatValue }
+            }
+            for i in total.indices { total[i] += vector[i] }
+            accepted += 1
+        }
+        guard accepted >= 2 else { throw ProfileFailure.weak }
+        let mean = total.map { $0 / Float(accepted) }
+        guard mean.allSatisfy({ $0.isFinite }), mean.contains(where: { abs($0) > 0.00001 }) else { throw ProfileFailure.invalid }
+        return mean.withUnsafeBytes { Data($0) }
+    }
+}

@@ -1,4 +1,4 @@
-name: OpenVoice Direct V7
+name: OpenVoice Direct V8
 on:
   workflow_dispatch:
   push:
@@ -62,13 +62,19 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
-          name: Direct-V7-examples
+          name: Direct-V8-examples
           path: ov/*.wav
           if-no-files-found: error
       - name: Build unsigned iPhone preview
         if: runner.os == 'macOS'
         run: |
           set -eu
+          mkdir -p smoke
+          xcrun coremlcompiler compile ov/Profile.mlpackage smoke/
+          xcrun coremlcompiler compile ov/Tone.mlpackage smoke/
+          cp tools/profile_test.swift smoke/main.swift
+          xcrun swiftc Sources/VoiceProfile.swift Sources/NeuralVoiceEngine.swift smoke/main.swift -o smoke/check
+          ./smoke/check
           brew install xcodegen
           xcodegen generate
           xcodebuild -project VoiceShift.xcodeproj -scheme VoiceShift -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
@@ -76,23 +82,25 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/VoiceShift.app Payload/
           app=Payload/VoiceShift.app
           xcrun coremlcompiler compile ov/Tone.mlpackage "$app"
+          xcrun coremlcompiler compile ov/Profile.mlpackage "$app"
+          test -s "$app/Profile.mlmodelc/weights/weight.bin"
           test -s "$app/Tone.mlmodelc/weights/weight.bin"
           cp ov/LICENSE "$app/OpenVoice-LICENSE.txt"
           for preset in India US Nova Rowan Atlas Hana; do
             test "$(wc -c < "ov/$preset.voice")" -eq 1024
             cp "ov/$preset.voice" "$app/"
-            for suffix in "" Soft; do
+            for suffix in "" Soft Gentle; do
               f="ov/$preset$suffix.f32"
               test "$(wc -c < "$f")" -eq 441000
               cp "$f" "$app/"
             done
           done
-          zip -qr VoiceShift-Direct-V7-unsigned.ipa Payload
+          zip -qr VoiceShift-Direct-V8-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           compression-level: 0
-          name: VoiceShift-Direct-V7
-          path: VoiceShift-Direct-V7-unsigned.ipa
+          name: VoiceShift-Direct-V8
+          path: VoiceShift-Direct-V8-unsigned.ipa
           if-no-files-found: error
           retention-days: 7

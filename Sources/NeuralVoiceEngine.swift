@@ -20,17 +20,23 @@ final class NeuralVoiceEngine {
         model = try MLModel(contentsOf: url, configuration: config)
     }
 
-    func convert(_ samples: [Float], preset: String, softer: Bool = false) throws -> [Float] {
+    func convert(_ samples: [Float], preset: String, amount: Float, custom: Data?) throws -> [Float] {
         guard samples.count == sampleCount else { throw EngineError.invalidShape }
         let input = try MLMultiArray(shape: [1, 1, NSNumber(value: sampleCount)], dataType: .float32)
         for i in samples.indices { input[i] = NSNumber(value: samples[i].isFinite ? samples[i] : 0) }
-        guard let url = Bundle.main.url(forResource: preset, withExtension: "voice") else { throw EngineError.missingModel }
-        let embedding = try Data(contentsOf: url)
+        let embedding: Data
+        if let custom {
+            embedding = custom
+        } else {
+            guard let url = Bundle.main.url(forResource: preset, withExtension: "voice") else { throw EngineError.missingModel }
+            embedding = try Data(contentsOf: url)
+        }
+        guard amount >= 0.65 && amount <= 1 else { throw EngineError.invalidShape }
         guard embedding.count == 256 * MemoryLayout<Float>.size else { throw EngineError.invalidShape }
         let style = try MLMultiArray(shape: [1,256,1], dataType: .float32)
         _ = embedding.copyBytes(to: style.dataPointer.assumingMemoryBound(to: UInt8.self), count: embedding.count)
         let strength = try MLMultiArray(shape: [1,1,1], dataType: .float32)
-        strength[0] = NSNumber(value: Float(softer ? 0.8 : 1))
+        strength[0] = NSNumber(value: amount)
         let features = try MLDictionaryFeatureProvider(dictionary: ["audio": MLFeatureValue(multiArray: input), "style": MLFeatureValue(multiArray: style), "strength": MLFeatureValue(multiArray: strength)])
         let prediction = try model.prediction(from: features)
         guard let output = prediction.featureValue(for: "converted")?.multiArrayValue,
