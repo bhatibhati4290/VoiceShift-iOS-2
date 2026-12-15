@@ -1,0 +1,51 @@
+name: Seed graphs
+on:
+  push:
+    paths:
+      - '.github/workflows/seed-export.yml'
+      - 'tools/seed_export.py'
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '180'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU inference dependencies
+        run: |
+          pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==1.26.4 scipy==1.13.1 librosa==0.10.2 munch einops descript-audio-codec==1.0.0 soundfile transformers==4.46.3 huggingface-hub==0.30.2 pyyaml hydra-core accelerate==1.2.1 onnx==1.17.0 onnxruntime==1.22.0 setuptools==75.8.0
+      - name: Fetch pinned model code and public checkpoints
+        run: |
+          set -eu
+          git init seed
+          git -C seed fetch --depth=1 https://github.com/Plachtaa/seed-vc.git 51383efd921027683c89e5348211d93ff12ac2a8
+          git -C seed checkout --detach FETCH_HEAD
+          sed -i 's/\.half()/\.float()/g' seed/inference.py
+          cd seed
+          for f in DiT_uvit_tat_xlsr_ema.pth config_dit_mel_seed_uvit_xlsr_tiny.yml; do
+            curl -fsSL --retry 3 "https://huggingface.co/Plachta/Seed-VC/resolve/main/$f" -o "$f"
+          done
+      - name: Export and compare Seed Tiny graphs
+        run: |
+          cp tools/seed_export.py seed/
+          cd seed
+          python -u seed_export.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SeedCPU
+          path: Models
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
