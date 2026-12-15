@@ -75,14 +75,35 @@ enum VoiceProfile {
         return try extract(values)
     }
 
+    // Downweight isolated windows without selecting a single phrase as the speaker.
+    static func consensus(_ vectors: [[Float]]) -> [Float] {
+        let center = vectors[0].indices.map { i in vectors.map { $0[i] }.sorted()[vectors.count / 2] }
+        let distances = vectors.map { v -> Float in
+            var squared: Float = 0
+            for i in center.indices {
+                let delta = center[i] - v[i]
+                squared += delta * delta
+            }
+            return sqrt(squared)
+        }
+        let radius = max(Float(0.0001), distances.sorted()[vectors.count / 2])
+        var total = [Float](repeating: 0, count: center.count)
+        var weight: Float = 0
+        for (v,d) in zip(vectors, distances) {
+            let w = min(1, radius / max(d, 0.0001))
+            for i in total.indices { total[i] += v[i] * w * w }
+            weight += w * w
+        }
+        return total.map { $0 / weight }
+    }
+
     static func extract(_ audio: [Float]) throws -> Data {
         guard audio.count >= 2 * size else { throw ProfileFailure.tooShort }
         guard let url = Bundle.main.url(forResource: "Profile", withExtension: "mlmodelc") else { throw ProfileFailure.missing }
         let config = MLModelConfiguration()
         config.computeUnits = .cpuOnly
         let model = try MLModel(contentsOf: url, configuration: config)
-        var total = [Float](repeating: 0, count: 256)
-        var accepted = 0
+        var vectors = [[Float]]()
         for index in 0..<min(6, audio.count / size) {
             try Task.checkCancellation()
             let part = audio[(index * size)..<((index+1) * size)]
@@ -90,11 +111,13 @@ enum VoiceProfile {
                   part.lazy.filter({ abs($0) >= 0.995 }).prefix(110).count < 110 else { continue }
             let peak = part.reduce(Float.zero) { max($0, abs($1)) }
             let threshold = max(Float(0.001), peak * 0.018)
-            let active = stride(from: part.startIndex, to: part.endIndex, by: 441).filter { start in
-                part[start..<(start + 441)].reduce(Float.zero) { $0 + $1 * $1 } > threshold * threshold * 441
-            }.count
-            guard active >= 60 else { continue }
-            let gain = min(8, 0.75 / peak)
+            let rms: [Float] = stride(from: part.startIndex, to: part.endIndex, by: 441).map { start in
+                let energy = part[start..<(start + 441)].reduce(Float.zero) { $0 + $1 * $1 }
+                return sqrt(energy / 441)
+            }.sorted()
+            guard rms.filter({ $0 > threshold }).count >= 60 else { continue }
+            // Match the loudness target used for the source utterance.
+            let gain = min(8, 0.055 / rms[225], 0.85 / peak)
             let vector: [Float] = try autoreleasepool {
                 let array = try MLMultiArray(shape: [1,1,NSNumber(value:padded)], dataType: .float32)
                 let ptr = array.dataPointer.assumingMemoryBound(to: Float.self)
@@ -105,11 +128,10 @@ enum VoiceProfile {
                 guard let embedding = out.featureValue(for: "embedding")?.multiArrayValue, embedding.count == 256 else { throw ProfileFailure.invalid }
                 return (0..<256).map { embedding[$0].floatValue }
             }
-            for i in total.indices { total[i] += vector[i] }
-            accepted += 1
+            if vector.allSatisfy({ $0.isFinite }) { vectors.append(vector) }
         }
-        guard accepted >= 2 else { throw ProfileFailure.weak }
-        let mean = total.map { $0 / Float(accepted) }
+        guard vectors.count >= 2 else { throw ProfileFailure.weak }
+        let mean = consensus(vectors)
         guard mean.allSatisfy({ $0.isFinite }), mean.contains(where: { abs($0) > 0.00001 }) else { throw ProfileFailure.invalid }
         return mean.withUnsafeBytes { Data($0) }
     }

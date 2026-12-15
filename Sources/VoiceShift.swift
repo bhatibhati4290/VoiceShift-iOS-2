@@ -67,7 +67,17 @@ private enum Voice: String, CaseIterable {
     case hana = "Hana"
     case bass = "Bass"
     case velvet = "Velvet"
-    var title: String { self == .bass ? "Bass · deep male" : self == .velvet ? "Velvet · warm female" : rawValue }
+    case amber = "Amber"
+    case noir = "Noir"
+    var levels: [Int] {
+        switch self {
+        case .bass: return [55,65,72]
+        case .velvet, .amber, .noir: return [60,72,85]
+        case .custom: return [60,78,95]
+        default: return [65,80,100]
+        }
+    }
+    var title: String { self == .amber ? "Amber · soft female" : self == .noir ? "Noir · smoky female" : self == .bass ? "Bass · deep male" : self == .velvet ? "Velvet · warm female" : rawValue }
 }
 
 private struct Take {
@@ -166,8 +176,9 @@ private final class Clip {
 private enum ProbeError: Error { case capture, invalidAudio }
 
 @MainActor private final class Probe: ObservableObject {
-    @Published var percent = 80
-    var suffix: String { percent == 65 ? "Gentle" : (percent == 80 ? "Soft" : "") }
+    @Published var level = 1
+    var percent: Int { voice.levels[level] }
+    var suffix: String { level == 0 ? "Gentle" : (level == 1 ? "Soft" : "") }
     @Published private(set) var profile: Data?
     @Published private(set) var saved = false
     @Published private(set) var stored = false
@@ -428,24 +439,24 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Direct · V9") {
+                Section("Direct · V10") {
                     Picker("Voice", selection: $probe.voice) {
                         ForEach(Voice.allCases.filter { $0 != .custom || probe.profile != nil }, id: \.self) { option in
                             Text(option.title).tag(option)
                         }
                     }.pickerStyle(.menu).disabled(probe.busy)
-                    Picker("Conversion", selection: $probe.percent) {
-                        Text("65%").tag(65)
-                        Text("80%").tag(80)
-                        Text("100%").tag(100)
+                    Picker("Conversion", selection: $probe.level) {
+                        ForEach(0..<3, id: \.self) { index in
+                            Text("\(probe.voice.levels[index])%").tag(index)
+                        }
                     }.pickerStyle(.segmented).disabled(probe.busy)
-                    Text("65% keeps more of your own tone. 100% applies the full target voice.").font(.footnote)
+                    Text("Start in the middle. Lower values keep more of your own tone. Higher values can add distortion.").font(.footnote)
                     if probe.voice != .custom {
                         Button("Play example · " + probe.voice.title) { probe.play(example: true) }.disabled(probe.busy)
                     }
                 }
                 Section("Custom voice") {
-                    Text("Use your own voice or a speaker who gave permission. Choose a clean 10–30 second clip with one speaker and no music. Longer files use the first 30 seconds.").font(.footnote)
+                    Text("Reimport older samples to rebuild their profile. Use your own voice or a speaker who gave permission. Choose a clean 10–30 second clip with one speaker and no music. Longer files use the first 30 seconds.").font(.footnote)
                     Button("Import audio from Files") { probe.importMessage = ""; choosingFile = true }
                     if probe.importing { ProgressView() }
                     if !probe.importMessage.isEmpty { Text(probe.importMessage).font(.callout) }

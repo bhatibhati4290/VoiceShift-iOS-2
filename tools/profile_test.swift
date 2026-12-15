@@ -25,6 +25,9 @@ func sample(_ seconds: Int, silent: Bool = false) throws -> URL {
 }
 
 func check() throws {
+    let robust = VoiceProfile.consensus([[1,1],[1.01,1],[10,10]])
+    precondition(abs(robust[0] - 1) < 0.02 && abs(robust[1] - 1) < 0.02)
+    print("PASS profile outlier suppression")
     let short = try sample(9)
     let quiet = try sample(10, silent: true)
     let long = try sample(25)
@@ -46,7 +49,7 @@ func check() throws {
     let data = try Data(contentsOf: URL(fileURLWithPath: "ov/India.f32"))
     var x = [Float](repeating: 0, count: 431 * 256)
     _ = x.withUnsafeMutableBytes { data.copyBytes(to: $0) }
-    let output = try engine.convert(x, preset: "Custom", amount: 0.8, custom: bytes)
+    let output = try engine.convert(x, preset: "Custom", amount: 0.78, custom: bytes)
     precondition(output.count == x.count && output != x && output.contains { abs($0) > 0.0001 })
     print("PASS Swift profile import, duration, silence and custom conversion")
 }

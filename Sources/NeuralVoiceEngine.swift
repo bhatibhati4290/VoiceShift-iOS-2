@@ -31,13 +31,15 @@ final class NeuralVoiceEngine {
             guard let url = Bundle.main.url(forResource: preset, withExtension: "voice") else { throw EngineError.missingModel }
             embedding = try Data(contentsOf: url)
         }
-        guard amount >= 0.65 && amount <= 1 else { throw EngineError.invalidShape }
+        guard amount >= 0.55 && amount <= 1 else { throw EngineError.invalidShape }
         guard embedding.count == 256 * MemoryLayout<Float>.size else { throw EngineError.invalidShape }
         let style = try MLMultiArray(shape: [1,256,1], dataType: .float32)
         embedding.copyBytes(to: style.dataPointer.assumingMemoryBound(to: UInt8.self), count: embedding.count)
         let strength = try MLMultiArray(shape: [1,1,1], dataType: .float32)
         strength[0] = NSNumber(value: amount)
-        let features = try MLDictionaryFeatureProvider(dictionary: ["audio": MLFeatureValue(multiArray: input), "style": MLFeatureValue(multiArray: style), "strength": MLFeatureValue(multiArray: strength)])
+        let variation = try MLMultiArray(shape: [1,1,1], dataType: .float32)
+        variation[0] = NSNumber(value: custom != nil ? 0.5 : (["Amber","Noir","Velvet"].contains(preset) ? 0.7 : 1.0))
+        let features = try MLDictionaryFeatureProvider(dictionary: ["variation": MLFeatureValue(multiArray: variation), "audio": MLFeatureValue(multiArray: input), "style": MLFeatureValue(multiArray: style), "strength": MLFeatureValue(multiArray: strength)])
         let prediction = try model.prediction(from: features)
         guard let output = prediction.featureValue(for: "converted")?.multiArrayValue,
               output.count == sampleCount else { throw EngineError.invalidOutput }

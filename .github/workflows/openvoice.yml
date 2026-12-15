@@ -1,4 +1,4 @@
-name: OpenVoice Direct V9
+name: OpenVoice Direct V10
 on:
   workflow_dispatch:
   push:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Generate two synthetic stock references
+      - name: Generate four synthetic stock references
         run: |
           pip install kokoro-onnx==0.4.9 soundfile
           for file in kokoro-v1.0.onnx voices-v1.0.bin; do
@@ -37,7 +37,7 @@ jobs:
               return run(outputs,inputs,*args,**kwargs)
           k.sess.run=typed_run
           phrase="Hey, how was your day? I was just thinking about that little place we found by the river. We could meet there after dinner, watch the lights come on across the water, and walk home together. Let me know what you think."
-          for name,voice,rate in [("Bass","am_michael",0.9),("Velvet","af_heart",1.0)]:
+          for name,voice,rate in [("Bass","am_michael",0.9),("Velvet","af_heart",1.0),("Amber","af_bella",0.93),("Noir","af_sarah",0.91)]:
               x,sr=k.create(phrase,voice=voice,speed=rate,lang="en-us")
               assert len(x)>=10*sr
               sf.write(name+".wav",x,sr)
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
-          name: Direct-V9-examples
+          name: Direct-V10-examples
           path: ov/*.wav
           if-no-files-found: error
       - name: Build unsigned iPhone preview
@@ -128,7 +128,7 @@ jobs:
           test -s "$app/Profile.mlmodelc/weights/weight.bin"
           test -s "$app/Tone.mlmodelc/weights/weight.bin"
           cp ov/LICENSE "$app/OpenVoice-LICENSE.txt"
-          for preset in India US Nova Rowan Atlas Hana Bass Velvet; do
+          for preset in India US Nova Rowan Atlas Hana Bass Velvet Amber Noir; do
             test "$(wc -c < "ov/$preset.voice")" -eq 1024
             cp "ov/$preset.voice" "$app/"
             for suffix in "" Soft Gentle; do
@@ -137,12 +137,12 @@ jobs:
               cp "$f" "$app/"
             done
           done
-          zip -qr VoiceShift-Direct-V9-unsigned.ipa Payload
+          zip -qr VoiceShift-Direct-V10-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           compression-level: 0
-          name: VoiceShift-Direct-V9
-          path: VoiceShift-Direct-V9-unsigned.ipa
+          name: VoiceShift-Direct-V10
+          path: VoiceShift-Direct-V10-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
