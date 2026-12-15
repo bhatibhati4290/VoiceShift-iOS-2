@@ -77,12 +77,13 @@ enum VoiceProfile {
         if values.count >= 2 * size - 512 && values.count < 2 * size {
             values += Array(repeating: 0, count: 2 * size - values.count)
         }
-        return try select(values)
+        return try select(values, paired: true)
     }
 
-    static func select(_ values: [Float]) throws -> [Float] {
+    static func select(_ values: [Float], paired: Bool = false) throws -> [Float] {
         guard values.count >= size else { throw ProfileFailure.tooShort }
         var best = [Float]()
+        var candidates = [(Int,Int,[Float])]()
         var score = 0
         for start in stride(from: 0, through: values.count - size, by: size / 2) {
             let chunk = Array(values[start..<(start+size)])
@@ -92,6 +93,7 @@ enum VoiceProfile {
             let occupied = stride(from: 0, to: size, by: 441).filter { i in
                 chunk[i..<(i+441)].reduce(Float.zero) { $0+$1*$1 } > threshold * threshold * 441
             }.count
+            if paired && occupied >= 75 { candidates.append((start,occupied,chunk)) }
             if occupied > score {
                 score = occupied
                 let gain = min(6,0.75/max(0.001,peak))
@@ -99,6 +101,9 @@ enum VoiceProfile {
             }
         }
         guard score >= 75 else { throw ProfileFailure.weak }
+        if paired, let primary = candidates.first(where: { $0.1 == score }), let other = candidates.filter({ abs($0.0-primary.0) >= size }).max(by: { $0.1 < $1.1 }) {
+            best += try select(other.2)
+        }
         return best
     }
 }

@@ -5,12 +5,13 @@
 #include <stdexcept>
 static thread_local std::string message;
 const char *seed_error() { return message.c_str(); }
-void *seed_open(const char *path) {
+void *seed_open(const char *path, int32_t accelerated) {
     try {
         static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "SeedLab");
         Ort::SessionOptions opts;
         opts.SetIntraOpNumThreads(2);
         opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
+        if (accelerated) opts.AppendExecutionProvider("CoreML", {{"MLComputeUnits","ALL"},{"ModelFormat","MLProgram"},{"RequireStaticInputShapes","1"}});
         return new Ort::Session(env, path, opts);
     } catch (const std::exception& e) { message=e.what(); return nullptr; }
 }

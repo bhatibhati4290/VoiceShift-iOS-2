@@ -91,6 +91,9 @@ private enum ProbeError: Error { case capture, invalidAudio }
     @Published var busy = false
     @Published var status = "Choose a reference to begin"
     @Published var steps = 5
+    @Published var extended = true
+    @Published var accelerated = false
+    private var converter: SeedEngine?
     @Published var lift = false
     @Published var diagnostics = ""
     @Published var reference: [Float]?
@@ -120,6 +123,8 @@ private enum ProbeError: Error { case capture, invalidAudio }
         generation = UUID()
         task?.cancel()
         worker?.cancel()
+        worker = nil
+        converter = nil
         closeAudio()
         source = nil
         reference = nil
@@ -150,6 +155,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                     source = values
                     diagnostics = "From Files · " + url.lastPathComponent
                 } else {
+                    converter = nil
                     reference = values
                     refName = url.lastPathComponent
                 }
@@ -195,8 +201,9 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 closeAudio()
                 let raw = try clip.window()
 
-                let sample = try VoiceProfile.select(raw)
+                let sample = try VoiceProfile.select(raw, paired: reference)
                 if reference {
+                    converter = nil
                     self.reference = sample
                     refName = "Recorded reference"
                 } else {
@@ -213,13 +220,17 @@ private enum ProbeError: Error { case capture, invalidAudio }
     func convert() {
         guard !busy, let source, let reference, let dir = Bundle.main.resourceURL else { return }
         let id = generation, count = steps, boosted = lift
+        let profile = Array(reference.prefix(extended ? 220500 : 110250))
+        if converter == nil { converter = try? SeedEngine(dir) }
+        guard let runner = converter else { status = "Unable to prepare model"; return }
+        let useML = accelerated
         status = "Loading Seed Tiny"
         busy = true
         audio = nil
         result = ""
         let start = ProcessInfo.processInfo.systemUptime
         let job = Task.detached(priority: .userInitiated) {
-            try SeedEngine(dir).convert(source: boosted ? Levels.lift(source) : source, reference: reference, steps: count) { stage in
+            try runner.convert(source: boosted ? Levels.lift(source) : source, reference: profile, steps: count, accelerated: useML) { stage in
                 Task { @MainActor [weak self] in
                     if let self, self.generation == id && self.busy { self.status = stage }
                 }
@@ -235,9 +246,10 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 let elapsed = ProcessInfo.processInfo.systemUptime - start
                 result = String(format: "%d steps · %.1f s processing · %.1f× clip length",count,elapsed,elapsed/5)
                 result += boosted ? " · Lift on" : " · Lift off"
+                result += "\n" + runner.report
                 result += "\n" + Levels.check(source, output)
                 status = "Conversion ready"
-            } catch { if id == generation { status = error.localizedDescription } }
+            } catch { if id == generation { status = error.localizedDescription + (useML ? " Try CPU." : "") } }
         }
     }
     func play() {
@@ -295,12 +307,17 @@ struct ContentView: View {
                     if lab.audio != nil {
                         Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("Seed-VC Tiny · Test 2") }
+                } header: { Text("Seed-VC Tiny · Test 3") }
                 Section("1   Reference voice") {
                     if !lab.refName.isEmpty { Label(lab.refName, systemImage: "checkmark.circle.fill") }
                     Button("Import WAV or M4A", systemImage: "folder") { phrase = false; picking = true }
                     Button("Record 15 seconds", systemImage: "mic") { lab.record(reference: true) }
-                    Text("Use your voice or a speaker who gave permission. From a clean 10–30 second clip, the app takes five seconds with sustained sound.").font(.footnote)
+                    if let voice = lab.reference {
+                        if voice.count == 220500 {
+                            Toggle("Use 10 seconds of reference", isOn: $lab.extended)
+                        } else { Text("One usable 5-second section").font(.footnote) }
+                    }
+                    Text("Use your voice or a speaker who gave permission. Import 15–30 seconds of clean speech. Switch off the longer reference for a 5-second comparison.").font(.footnote)
                 }.disabled(lab.busy)
                 Section("2   Your phrase") {
                     Button(lab.source == nil ? "Record 5 seconds" : "Replace 5-second take", systemImage: "waveform") { lab.record() }
@@ -313,7 +330,8 @@ struct ContentView: View {
                     Picker("Diffusion steps", selection: $lab.steps) {
                         ForEach([3,5,10], id: \.self) { n in Text("\(n) steps").tag(n) }
                     }.pickerStyle(.segmented)
-                    Text("Try 5 steps first. Compare 10 on the same take. More steps take longer.").font(.footnote)
+                    Toggle("Try Core ML for steps", isOn: $lab.accelerated)
+                    Text("Start on CPU. Convert twice to compare fresh and cached timing. Core ML may take longer to start or fall back to CPU. Turn it off if it fails.").font(.footnote)
                     Button("Convert on iPhone", systemImage: "wand.and.stars") { lab.convert() }
                         .disabled(lab.reference == nil || lab.source == nil)
                 }.disabled(lab.busy)

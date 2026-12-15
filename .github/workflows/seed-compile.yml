@@ -1,5 +1,5 @@
 name: Seed native compile
-run-name: Seed Test 2 iPhone preview on macOS 26
+run-name: Seed Test 3 iPhone preview on macOS 26
 on:
   push:
     paths:
@@ -52,14 +52,14 @@ jobs:
         with:
           name: SeedCPU
           path: Models
-          run-id: 49556172592
+          run-id: 49620993831
           github-token: ${{ github.token }}
       - name: Run native inference and check unsigned package
         run: |
           set -eu
-          /usr/bin/time -l ./SeedCheck "$PWD/Models"
+          /usr/bin/time -l ./SeedCheck "$PWD/Models" --probe
           app=Payload/SeedLab.app
-          for file in Content.onnx Profile.onnx Step.onnx Decode.onnx noise.bin; do
+          for file in Content.onnx Profile.onnx Step.onnx Step10.onnx Decode.onnx noise.bin; do
             test -s "Models/$file"
             cp "Models/$file" "$app/"
             cmp "Models/$file" "$app/$file"
@@ -69,12 +69,12 @@ jobs:
           test ! -d "$app/_CodeSignature"
           lipo "$app/SeedLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-Seed-Test2-unsigned.ipa Payload
-          unzip -tq VoiceShift-Seed-Test2-unsigned.ipa
+          zip -qr VoiceShift-Seed-Test3-unsigned.ipa Payload
+          unzip -tq VoiceShift-Seed-Test3-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-Seed-Test2-unsigned
-          path: VoiceShift-Seed-Test2-unsigned.ipa
+          name: VoiceShift-Seed-Test3-unsigned
+          path: VoiceShift-Seed-Test3-unsigned.ipa
           compression-level: 0
           retention-days: 7
           if-no-files-found: error

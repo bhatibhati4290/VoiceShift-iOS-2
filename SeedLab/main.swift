@@ -21,3 +21,20 @@ var dropped = phrase
 for i in 55000..<65000 { dropped[i] = 0 }
 precondition(Levels.check(phrase,dropped).hasPrefix("Possible"))
 print("PASS quiet lift and output dip detection")
+
+let long = try VoiceProfile.select(signal(205) + signal(214) + signal(210), paired: true)
+precondition(long.count == 220500)
+let cold = try engine.convert(source: signal(135),reference: long,steps: 3) { _ in }
+print("PASS long reference", engine.report)
+let warm = try engine.convert(source: signal(135),reference: long,steps: 3) { _ in }
+precondition(engine.report.hasPrefix("Cached") && cold == warm)
+print("PASS cached repeat", engine.report)
+let changed = try engine.convert(source: signal(161),reference: long,steps: 3) { _ in }
+precondition(engine.report.hasPrefix("Cached") && changed != warm)
+print("PASS new source cached reference",engine.report)
+if CommandLine.arguments.contains("--probe") {
+    do {
+        let candidate = try engine.convert(source: signal(161),reference: long,steps: 3,accelerated: true) { _ in }
+        print("Core ML probe",candidate.count,engine.report)
+    } catch { print("Core ML probe unavailable",error.localizedDescription.prefix(300)) }
+}
