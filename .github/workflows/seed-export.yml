@@ -25,7 +25,7 @@ jobs:
       - name: Install CPU inference dependencies
         run: |
           pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
-          pip install numpy==1.26.4 scipy==1.13.1 librosa==0.10.2 munch einops descript-audio-codec==1.0.0 soundfile transformers==4.46.3 huggingface-hub==0.30.2 pyyaml hydra-core accelerate==1.2.1 onnx==1.17.0 onnxruntime==1.22.0 setuptools==75.8.0
+          pip install numpy==1.26.4 scipy==1.13.1 librosa==0.10.2 munch einops soundfile transformers==4.46.3 huggingface-hub==0.30.2 pyyaml hydra-core accelerate==1.2.1 onnx==1.17.0 onnxruntime==1.22.0 setuptools==75.8.0
       - name: Fetch pinned model code and public checkpoints
         run: |
           set -eu
@@ -34,6 +34,7 @@ jobs:
           git -C seed checkout --detach FETCH_HEAD
           sed -i 's/\.half()/\.float()/g' seed/inference.py
           cd seed
+          sed -i '/^from dac.nn.quantize import VectorQuantize/d; /self.vq = VectorQuantize/i\                from dac.nn.quantize import VectorQuantize' modules/length_regulator.py
           for f in DiT_uvit_tat_xlsr_ema.pth config_dit_mel_seed_uvit_xlsr_tiny.yml; do
             curl -fsSL --retry 3 "https://huggingface.co/Plachta/Seed-VC/resolve/main/$f" -o "$f"
           done
