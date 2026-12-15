@@ -52,6 +52,8 @@ private final class Clip {
         if pcm.frameLength == pcm.frameCapacity { complete.signal() }
     }
 
+    func hasFinished() -> Bool { complete.wait(timeout: .now()) == .success }
+
     func window() throws -> [Float] {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
               let converter = AVAudioConverter(from: pcm.format, to: format),
@@ -168,7 +170,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                     if tick % 20 == 0 { status = tick < seconds * 20 ? "Speak now · \(seconds - tick / 20) s" : "Finishing capture…" }
                     try await Task.sleep(for: .milliseconds(50))
                     guard id == generation else { return }
-                    if clip.complete.wait(timeout: .now()) == .success { break }
+                    if clip.hasFinished() { break }
                     if tick == ticks - 1 { throw ProbeError.capture }
                 }
                 closeAudio()
