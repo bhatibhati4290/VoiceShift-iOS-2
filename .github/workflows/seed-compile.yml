@@ -67,7 +67,7 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.seedlabpreview
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
-          lipo -verify_arch arm64 "$app/SeedLab"
+          lipo "$app/SeedLab" -verify_arch arm64
           du -h "$app"/*
           zip -qr VoiceShift-Seed-Tiny-unsigned.ipa Payload
           unzip -tq VoiceShift-Seed-Tiny-unsigned.ipa
