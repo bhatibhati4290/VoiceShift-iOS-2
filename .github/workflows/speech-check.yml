@@ -45,12 +45,12 @@ jobs:
                   print("mixed decoded",q.result.text,flush=True)
               for source in ([a,b] if lang=='hi' else [a]):
                   from scipy.signal import resample_poly
-                  for extra in (0.4, 1.0):
+                  for extra in (0.4,):
                       q=r.create_stream()
                       x=resample_poly(np.asarray(source.samples),320,441)
-                      q.accept_waveform(16000,np.pad(x,(int(16000*extra),16000)))
+                      q.accept_waveform(16000,np.pad(x,(int(16000*extra),192000)))
                       r.decode_stream(q)
-                      print("padded",lang,extra,q.result.text,flush=True)
+                      print("padded",lang,extra,q.result.text, q.result.tokens,flush=True)
               s=r.create_stream()
               s.accept_waveform(a.sample_rate,a.samples)
               r.decode_stream(s)
