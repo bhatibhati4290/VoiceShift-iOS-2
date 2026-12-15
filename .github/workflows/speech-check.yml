@@ -16,7 +16,8 @@ jobs:
           curl -fsSL https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.12.29 | jq -r '.assets[].name' | grep -Ei 'ios|xcframework' || true
           curl -fsSL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.29/sherpa-onnx-v1.12.29-ios.tar.bz2 -o ios.tar.bz2
           sha256sum ios.tar.bz2
-          tar tjf ios.tar.bz2 | grep -E 'ios-arm64/.*(c-api.h|\.a) install sherpa-onnx==1.12.29 'numpy<2' soundfile
+          tar tjf ios.tar.bz2 | grep -E 'ios-arm64/.*(c-api.h|\.a)' || true
+          python -m pip install sherpa-onnx==1.12.29 'numpy<2' soundfile
           for f in asr-models/sherpa-onnx-whisper-small tts-models/vits-piper-hi_IN-rohan-medium tts-models/vits-piper-en_US-lessac-medium; do
             curl --retry 2 -fsSL "https://github.com/k2-fsa/sherpa-onnx/releases/download/$f.tar.bz2" -o current.tar.bz2
             sha256sum current.tar.bz2
@@ -47,32 +48,3 @@ jobs:
               r.decode_stream(s)
               print('decoded',s.result.text,flush=True)
           PY
- || true
-          python -m pip install sherpa-onnx==1.12.29 'numpy<2' soundfile
-          for f in asr-models/sherpa-onnx-whisper-small tts-models/vits-piper-hi_IN-rohan-medium tts-models/vits-piper-en_US-lessac-medium; do
-            curl --retry 2 -fsSL "https://github.com/k2-fsa/sherpa-onnx/releases/download/$f.tar.bz2" -o current.tar.bz2
-            sha256sum current.tar.bz2
-            tar xjf current.tar.bz2
-          done
-          find . -maxdepth 2 -type f | sort
-          python - <<'PY'
-          import sherpa_onnx as so, glob, numpy as np, soundfile as sf
-          d='sherpa-onnx-whisper-small/small-'
-          for lang,phrase in [('hi','नमस्ते आप कैसे हैं आज हम बाजार जा रहे हैं।'),('en','Hello, how are you doing today?')]:
-              p=glob.glob('vits-piper-'+lang+'*')[0]
-              vc=so.OfflineTtsVitsModelConfig(model=glob.glob(p+'/*.onnx')[0],tokens=p+'/tokens.txt',data_dir=p+'/espeak-ng-data')
-              t=so.OfflineTts(so.OfflineTtsConfig(model=so.OfflineTtsModelConfig(vits=vc,num_threads=2)))
-              a=t.generate(phrase)
-              print(lang,len(a.samples),a.sample_rate,flush=True)
-              assert len(a.samples)>10000 and np.std(a.samples)>0.001
-              sf.write(lang+'.wav',a.samples,a.sample_rate)
-              r=so.OfflineRecognizer.from_whisper(encoder=d+'encoder.int8.onnx',decoder=d+'decoder.int8.onnx',tokens=d+'tokens.txt',language=lang,task='transcribe',num_threads=2)
-              s=r.create_stream()
-              s.accept_waveform(a.sample_rate,a.samples)
-              r.decode_stream(s)
-              print('decoded',s.result.text,flush=True)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Offline-voice-samples
-          path: "*.wav"
