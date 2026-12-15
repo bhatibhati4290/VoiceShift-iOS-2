@@ -192,3 +192,34 @@ assert np.isfinite(signal).all() and 0.0001<signal.std()<0.7
 assert np.linalg.norm(x.numpy()-state)/np.linalg.norm(x.numpy())<0.05
 # Use synthetic test inputs for native smoke test, never bundle public source recordings.
 print("PASS exports",T,C,D,P)
+
+# Independent five-second reference blocks retain their aligned mel and content.
+class LongPrompt(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net=model.cfm.estimator
+    def forward(self,v):
+        c,r1,r2,p1,p2,x,t,dt=v.split([D,D,D,P,P,C*T,1,1])
+        r=torch.cat([r1,r2]).reshape(1,2*T,-1)
+        if model.cfm.zero_prompt_speech_token: r=torch.zeros_like(r)
+        mu=torch.cat([r,c.reshape(1,T,-1)],1)
+        m=torch.cat([p1[:C*T].reshape(1,C,T),p2[:C*T].reshape(1,C,T)],2)
+        s=((p1[C*T:]+p2[C*T:])*0.5).reshape(1,-1)
+        z=x.reshape(1,C,T)
+        y=torch.cat([torch.zeros_like(m),z],2)
+        def pair(a): return torch.cat([a,torch.zeros_like(a)],0)
+        pos,neg=self.net(y.repeat(2,1,1),pair(torch.cat([m,torch.zeros_like(z)],2)),torch.LongTensor([3*T]),t.repeat(2),pair(s),pair(mu)).chunk(2,0)
+        return (z+dt*(1.7*pos[:,:,2*T:]-0.7*neg[:,:,2*T:])).flatten()
+long=LongPrompt().eval()
+fixed10=torch.cat([cond,reference,reference,profile,profile])
+export("Step10",long,torch.cat([fixed10,noise,torch.tensor([0.,0.2])]))
+# Isolate the diffusion cost for shorter windows, with fixed 5 s prompt.
+for frames in (43,86,430):
+    z=torch.randn(2,C,T+frames)
+    mu=torch.randn(2,T+frames,D//T)
+    def trial():
+        return model.cfm.estimator(z,torch.zeros_like(z),torch.LongTensor([T+frames]),torch.zeros(2),torch.zeros(2,P-C*T),mu)
+    trial()
+    start=time.monotonic()
+    for _ in range(3): trial()
+    print("BENCH",frames,"frames, three diffusion steps only",time.monotonic()-start)
