@@ -105,19 +105,12 @@ enum VoiceProfile {
         let model = try MLModel(contentsOf: url, configuration: config)
         var vectors = [[Float]]()
         let end = min(audio.count, 6 * size)
-        let a = Float(exp(-2.0 * Double.pi * 75.0 / 22050.0))
-        var last: Float = 0
-        var high: Float = 0
-        let filtered = audio.prefix(end).map { sample -> Float in
-            high = a * (high + sample - last)
-            last = sample
-            return high
-        }
+        var activity = [Int]()
         var acceptedStarts = [Int]()
-        for start in stride(from: 0, through: end-size, by: size/2) {
+        for start in stride(from: 0, through: end-size, by: size) {
             try Task.checkCancellation()
             let raw = audio[start..<(start+size)]
-            let part = filtered[start..<(start+size)]
+            let part = raw
             guard part.allSatisfy({ $0.isFinite }),
                   raw.lazy.filter({ abs($0) >= 0.995 }).prefix(110).count < 110 else { continue }
             let peak = part.reduce(Float.zero) { max($0, abs($1)) }
@@ -126,7 +119,8 @@ enum VoiceProfile {
                 let energy = part[start..<(start + 441)].reduce(Float.zero) { $0 + $1 * $1 }
                 return sqrt(energy / 441)
             }.sorted()
-            guard rms.filter({ $0 > threshold }).count >= 60 else { continue }
+            let active = rms.filter { $0 > threshold }.count
+            guard active >= 60 else { continue }
             // Match the loudness target used for the source utterance.
             let gain = min(8, 0.055 / rms[225], 0.85 / peak)
             let vector: [Float] = try autoreleasepool {
@@ -139,11 +133,32 @@ enum VoiceProfile {
                 guard let embedding = out.featureValue(for: "embedding")?.multiArrayValue, embedding.count == 256 else { throw ProfileFailure.invalid }
                 return (0..<256).map { embedding[$0].floatValue }
             }
-            if vector.allSatisfy({ $0.isFinite }) { vectors.append(vector); acceptedStarts.append(start) }
+            if vector.allSatisfy({ $0.isFinite }) { vectors.append(vector); acceptedStarts.append(start); activity.append(active) }
         }
         guard vectors.count >= 2, acceptedStarts.last! - acceptedStarts.first! >= size else { throw ProfileFailure.weak }
-        let mean = consensus(vectors)
+        let ranked = vectors.indices.sorted { activity[$0] > activity[$1] }
+        let mean = consensus(ranked.prefix(3).map { vectors[$0] })
         guard mean.allSatisfy({ $0.isFinite }), mean.contains(where: { abs($0) > 0.00001 }) else { throw ProfileFailure.invalid }
         return mean.withUnsafeBytes { Data($0) }
+    }
+}
+
+struct NamedVoice: Codable, Identifiable {
+    let id: UUID
+    let name: String
+    let data: Data
+    static func read(_ data: Data) throws -> [NamedVoice] {
+        let voices: [NamedVoice]
+        if let decoded = try? JSONDecoder().decode([NamedVoice].self, from: data) {
+            voices = decoded
+        } else {
+            voices = [NamedVoice(id: UUID(), name: "Previous voice", data: data)]
+        }
+        for voice in voices {
+            guard voice.data.count == 1024, voice.data.withUnsafeBytes({ bytes in
+                (0..<256).allSatisfy { bytes.loadUnaligned(fromByteOffset: $0 * 4, as: Float.self).isFinite }
+            }) else { throw ProfileFailure.invalid }
+        }
+        return voices
     }
 }

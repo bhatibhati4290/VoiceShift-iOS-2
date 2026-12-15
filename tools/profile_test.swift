@@ -36,6 +36,14 @@ func check() throws {
     precondition(ratio < 0.6 && ratio > 0.1)
     precondition(abs(energy(balanced, 2000..<8000) / energy(steady, 2000..<8000) - 1) < 0.01)
     print("PASS bass surge power ratio", ratio)
+    let fixed = BurstControl.apply(surge,source: steady)
+    precondition(energy(fixed,19000..<20000) <= energy(surge,19000..<20000))
+    var spike = steady
+    for i in 18000..<20000 { spike[i] *= 4 }
+    let limited = BurstControl.apply(spike,source: steady)
+    precondition(energy(limited,18500..<19500) < energy(spike,18500..<19500) * 0.5)
+    precondition(BurstControl.apply(steady,source: steady) == steady)
+    print("PASS transient control and steady bypass")
     let robust = VoiceProfile.consensus([[1,1],[1.01,1],[10,10]])
     precondition(abs(robust[0] - 1) < 0.02 && abs(robust[1] - 1) < 0.02)
     print("PASS profile outlier suppression")
@@ -56,12 +64,19 @@ func check() throws {
     let bytes = try VoiceProfile.fromFile(valid)
     precondition(bytes.count == 1024)
     fputs("PASS 10s stereo import\n", stderr)
+    let old = try NamedVoice.read(bytes)
+    let second = NamedVoice(id: UUID(), name: "Second", data: profile25)
+    let restored = try NamedVoice.read(JSONEncoder().encode(old+[second]))
+    precondition(restored.count == 2 && restored[0].data == bytes && restored[1].name == "Second" && restored[1].id == second.id)
+    print("PASS legacy and named profiles")
     let engine = try NeuralVoiceEngine(sampleCount: 431 * 256)
     let data = try Data(contentsOf: URL(fileURLWithPath: "ov/India.f32"))
     var x = [Float](repeating: 0, count: 431 * 256)
     _ = x.withUnsafeMutableBytes { data.copyBytes(to: $0) }
-    let output = try engine.convert(x, preset: "Custom", amount: 0.78, custom: bytes)
+    for amount: Float in [0.10,0.65,1.0] {
+    let output = try engine.convert(x, preset: "Custom", amount: amount, custom: bytes)
     precondition(output.count == x.count && output != x && output.contains { abs($0) > 0.0001 })
+    }
     print("PASS Swift profile import, duration, silence and custom conversion")
 }
 try check()

@@ -1,4 +1,4 @@
-name: OpenVoice Direct V11
+name: OpenVoice Direct V12
 on:
   workflow_dispatch:
   push:
@@ -53,7 +53,7 @@ jobs:
           import soundfile as sf, numpy as np
           from pathlib import Path
           root=Path("LibriSpeech")
-          for sex,names in [("M",["Miles","Theo"]),("F",["Iris","Lena"])]:
+          for sex,names in [("M",["Miles","Theo","Evan","Kai"]),("F",["Iris","Lena","Maya","Elle"])]:
               speakers=[]
               for row in (root/"SPEAKERS.TXT").read_text().splitlines():
                   fields=[s.strip() for s in row.split("|")]
@@ -67,8 +67,8 @@ jobs:
                   if sum(map(len,audio))>=15*16000:
                       speakers.append(np.concatenate(audio)[:15*16000])
                       print("LibriSpeech contributor",fields[0])
-                  if len(speakers)==4: break
-              assert len(speakers)==4
+                  if len(speakers)==8: break
+              assert len(speakers)==8
               for i,name in enumerate(names):
                   sf.write(name+".wav",np.concatenate(speakers[2*i:2*i+2]),16000)
           PY
@@ -134,7 +134,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
-          name: Direct-V11-examples
+          name: Direct-V12-examples
           path: ov/*.wav
           if-no-files-found: error
       - name: Build unsigned iPhone preview
@@ -158,21 +158,18 @@ jobs:
           test -s "$app/Profile.mlmodelc/weights/weight.bin"
           test -s "$app/Tone.mlmodelc/weights/weight.bin"
           cp ov/LICENSE "$app/OpenVoice-LICENSE.txt"
-          for preset in India US Nova Rowan Atlas Hana Bass Velvet Amber Noir Miles Theo Iris Lena; do
+          for preset in India US Nova Rowan Atlas Hana Bass Velvet Amber Noir Miles Theo Iris Lena Evan Kai Maya Elle; do
             test "$(wc -c < "ov/$preset.voice")" -eq 1024
             cp "ov/$preset.voice" "$app/"
-            for suffix in "" Soft Gentle; do
-              f="ov/$preset$suffix.f32"
-              test "$(wc -c < "$f")" -eq 441000
-              cp "$f" "$app/"
-            done
           done
-          zip -qr VoiceShift-Direct-V11-unsigned.ipa Payload
+          test "$(wc -c < ov/Demo.f32)" -eq 441000
+          cp ov/Demo.f32 "$app/"
+          zip -qr VoiceShift-Direct-V12-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           compression-level: 0
-          name: VoiceShift-Direct-V11
-          path: VoiceShift-Direct-V11-unsigned.ipa
+          name: VoiceShift-Direct-V12
+          path: VoiceShift-Direct-V12-unsigned.ipa
           if-no-files-found: error
           retention-days: 7

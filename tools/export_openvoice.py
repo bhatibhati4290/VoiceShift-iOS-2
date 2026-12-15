@@ -55,16 +55,17 @@ model = Convert().eval()
 samples,sr=sf.read(sorted(pathlib.Path("test_wavs").rglob("*.wav"))[0],always_2d=True)
 samples=resample_poly(samples.mean(1),22050,sr)[:110250]
 audio=torch.tensor(np.pad(samples,(0,n-len(samples))),dtype=torch.float32).reshape(1,1,n)
+audio.numpy().reshape(-1)[:110250].astype("<f4").tofile("Demo.f32")
 presets = {"India":"en-india","US":"en-us","Nova":"en-newest","Rowan":"en-br","Atlas":"en-au","Hana":"jp"}
 synthetic={}
 with torch.no_grad():
-    for name in ("Bass","Velvet","Amber","Noir","Miles","Theo","Iris","Lena"):
+    for name in ("Bass","Velvet","Amber","Noir","Miles","Theo","Evan","Kai","Iris","Lena","Maya","Elle"):
         x,sr=sf.read("../stock/"+name+".wav")
         x=resample_poly(x,22050,round(sr*(0.90 if name=="Bass" else (0.94 if name=="Noir" else 1.0))))
         parts=[]
         for start in range(0,len(x)-110249,110250):
             y=x[start:start+110250]
-            if name in ("Miles","Theo","Iris","Lena"):
+            if name in ("Miles","Theo","Evan","Kai","Iris","Lena","Maya","Elle"):
                 energy=np.sqrt(np.mean(y.reshape(-1,441)**2,axis=1))
                 y=y*min(8,0.055/max(np.percentile(energy,90),1e-5),0.85/max(np.max(np.abs(y)),1e-5))
             else:
@@ -72,7 +73,11 @@ with torch.no_grad():
             y=np.pad(y,(0,n-len(y)))
             parts.append(model.profile(torch.tensor(y,dtype=torch.float32).reshape(1,1,n))[1])
         assert len(parts)>=2
-        synthetic[name]=torch.stack(parts).mean(0)
+        if name in ("Evan","Kai","Maya","Elle"):
+            assert len(parts)==6
+            synthetic[name]=0.75*torch.stack(parts[:3]).mean(0)+0.25*torch.stack(parts[3:]).mean(0)
+        else:
+            synthetic[name]=torch.stack(parts).mean(0)
         presets[name]=name
 def voice(key):
     if key in synthetic: return synthetic[key]
@@ -93,9 +98,9 @@ with torch.no_grad():
     for i,(name,key,suffix) in enumerate(variants):
         selector=voice(key)
         if not suffix: selector.numpy().astype("<f4").tofile(name+".voice")
-        female=key in ("Velvet","Amber","Noir","Iris","Lena")
+        female=key in ("Velvet","Amber","Noir","Iris","Lena","Maya","Elle")
         levels=[0.55,0.65,0.72] if key=="Bass" else ([0.60,0.72,0.85] if female else [0.65,0.80,1.0])
-        if key in ("Miles","Theo","Iris","Lena"): levels=[0.60,0.72,0.85]
+        if key in ("Miles","Theo","Evan","Kai","Iris","Lena","Maya","Elle"): levels=[0.60,0.72,0.85]
         strength=full*levels[["Gentle","Soft",""].index(suffix)]
         variation=full*(0.7 if female else 1.0)
         expected=model(audio,selector,strength,variation).numpy()
@@ -136,7 +141,7 @@ with torch.no_grad():
     target=torch.stack([encoder(w) for w in windows]).mean(0)
     assert target.shape==(1,256,1) and torch.isfinite(target).all() and target.std()>1e-6
     np.save("windows.npy",windows.numpy())
-    for i,amount in enumerate([0.60,0.78,0.95]):
+    for i,amount in enumerate([0.10,0.65,1.0]):
         strength=full*amount
         variation=full*0.5
         expected=model(audio,target,strength,variation).numpy()
