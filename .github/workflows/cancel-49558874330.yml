@@ -1,0 +1,22 @@
+name: Cancel queued Seed run 49558874330
+on:
+  push:
+    branches: ['maintenance/cancel-49558874330']
+permissions:
+  actions: write
+jobs:
+  stop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Cancel only the matching queued attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          url="repos/techiesanjeet/VoiceShift-iOS/actions/runs/49558874330"
+          state=$(gh api "$url" --jq '[.head_sha,.status,.workflow_id] | join(" ")')
+          echo "$state"
+          if [[ "$state" == "d6fa7c958f331e6db64dc2a8fb4c113c54ce8e3b queued 455159729" ]]; then
+            gh api --method POST "$url/cancel"
+          fi
