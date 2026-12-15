@@ -30,7 +30,12 @@ def export(name,module,x):
     err=np.linalg.norm(out-gold)/max(np.linalg.norm(gold),1e-7)
     print("GRAPH",name,x.shape,out.shape,os.path.getsize(path),time.monotonic()-start,"relative",err,flush=True)
     assert out.ndim==1 and np.isfinite(out).all()
-    if name!="Decode": assert err<0.025, err
+    if name=="Decode":
+        spec=lambda y: torch.stft(torch.from_numpy(y),1024,256,window=torch.hann_window(1024),return_complex=True).abs()
+        spectral=(spec(out)-spec(gold)).norm()/spec(gold).norm()
+        print("Spectral relative",float(spectral))
+        assert err<0.08 and spectral<0.04
+    else: assert err<0.025, err
     return torch.from_numpy(out)
 def clip(folder):
     files=sorted(pathlib.Path("examples",folder).rglob("*.wav"))
@@ -147,7 +152,7 @@ sine.register_buffer("phase",phase)
 sine.register_buffer("fixed",torch.randn(1,harm,T*256))
 def generate(self,f0):
     freq=f0*self.multiples/self.sampling_rate
-    theta=torch.cumsum(freq,-1)
+    theta=torch.cumsum(freq.double(),-1).float()
     theta=(theta-torch.floor(theta))*2*np.pi
     uv=(f0>self.voiced_threshold).float()
     noise=(uv*self.noise_std+(1-uv)*self.sine_amp/3)*self.fixed
@@ -166,5 +171,24 @@ print("DFT relative error",float((dec(x)-original.flatten()).norm()/original.nor
 assert (dec(x)-original.flatten()).norm()/original.norm()<0.01
 audio=export("Decode",dec,x)
 assert 0.0001<audio.std()<0.7
+def session(name):
+    opts=ort.SessionOptions()
+    opts.intra_op_num_threads=2
+    opts.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+    return ort.InferenceSession(str(dest/(name+".onnx")),opts,providers=["CPUExecutionProvider"])
+content=session("Content")
+source=content.run(None,{"input":src.numpy()})[0]
+prompt=content.run(None,{"input":ref.numpy()})[0]
+del content
+prof=session("Profile").run(None,{"input":ref.numpy()})[0]
+ortstep=session("Step")
+state=noise.numpy()
+for index in range(10):
+    value=np.concatenate([source,prompt,prof,state,np.array([index/10,.1],np.float32)])
+    state=ortstep.run(None,{"input":value})[0]
+signal=session("Decode").run(None,{"input":state})[0]
+print("End to end",signal.shape,"std",signal.std(),"mel error",np.linalg.norm(x.numpy()-state)/np.linalg.norm(x.numpy()))
+assert np.isfinite(signal).all() and 0.0001<signal.std()<0.7
+assert np.linalg.norm(x.numpy()-state)/np.linalg.norm(x.numpy())<0.05
 # Use synthetic test inputs for native smoke test, never bundle public source recordings.
 print("PASS exports",T,C,D,P)
