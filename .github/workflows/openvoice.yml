@@ -1,4 +1,4 @@
-name: OpenVoice Direct V8
+name: OpenVoice Direct V9
 on:
   workflow_dispatch:
   push:
@@ -10,7 +10,35 @@ on:
 permissions:
   contents: read
 jobs:
+  references:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Generate two synthetic stock references
+        run: |
+          pip install kokoro-onnx==0.4.9 soundfile
+          for file in kokoro-v1.0.onnx voices-v1.0.bin; do
+            curl -fsSL --retry 3 "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/$file" -o "$file"
+          done
+          python - <<'PY'
+          from kokoro_onnx import Kokoro
+          import soundfile as sf
+          k=Kokoro("kokoro-v1.0.onnx","voices-v1.0.bin")
+          phrase="Hey, how was your day? I was just thinking about that little place we found by the river. We could meet there after dinner, watch the lights come on across the water, and walk home together. Let me know what you think."
+          for name,voice,rate in [("Bass","am_michael",0.9),("Velvet","af_heart",1.0)]:
+              x,sr=k.create(phrase,voice=voice,speed=rate,lang="en-us")
+              assert len(x)>=10*sr
+              sf.write(name+".wav",x,sr)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Synthetic-references
+          path: '*.wav'
+          retention-days: 1
   export:
+    needs: references
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +52,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Synthetic-references
+          path: stock
       - name: Prepare OpenVoice V2 and public test audio
         run: |
           set -eu
@@ -62,7 +94,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
-          name: Direct-V8-examples
+          name: Direct-V9-examples
           path: ov/*.wav
           if-no-files-found: error
       - name: Build unsigned iPhone preview
@@ -86,7 +118,7 @@ jobs:
           test -s "$app/Profile.mlmodelc/weights/weight.bin"
           test -s "$app/Tone.mlmodelc/weights/weight.bin"
           cp ov/LICENSE "$app/OpenVoice-LICENSE.txt"
-          for preset in India US Nova Rowan Atlas Hana; do
+          for preset in India US Nova Rowan Atlas Hana Bass Velvet; do
             test "$(wc -c < "ov/$preset.voice")" -eq 1024
             cp "ov/$preset.voice" "$app/"
             for suffix in "" Soft Gentle; do
@@ -95,12 +127,12 @@ jobs:
               cp "$f" "$app/"
             done
           done
-          zip -qr VoiceShift-Direct-V8-unsigned.ipa Payload
+          zip -qr VoiceShift-Direct-V9-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           compression-level: 0
-          name: VoiceShift-Direct-V8
-          path: VoiceShift-Direct-V8-unsigned.ipa
+          name: VoiceShift-Direct-V9
+          path: VoiceShift-Direct-V9-unsigned.ipa
           if-no-files-found: error
           retention-days: 7

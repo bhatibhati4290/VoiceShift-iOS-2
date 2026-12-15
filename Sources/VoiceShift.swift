@@ -1,6 +1,28 @@
 import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
+import UIKit
+
+private struct ReferencePicker: UIViewControllerRepresentable {
+    let finish: (URL?) -> Void
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let finish: (URL?) -> Void
+        init(_ finish: @escaping (URL?) -> Void) { self.finish = finish }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            finish(urls.first)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // Include generic data for WAVs misclassified by third-party providers.
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.audio, .wav, .data], asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}
 
 @main struct VoiceShiftApp: App {
     var body: some Scene { WindowGroup { ContentView() } }
@@ -43,7 +65,9 @@ private enum Voice: String, CaseIterable {
     case rowan = "Rowan"
     case atlas = "Atlas"
     case hana = "Hana"
-    var title: String { rawValue }
+    case bass = "Bass"
+    case velvet = "Velvet"
+    var title: String { self == .bass ? "Bass · deep male" : self == .velvet ? "Velvet · warm female" : rawValue }
 }
 
 private struct Take {
@@ -191,20 +215,36 @@ private enum ProbeError: Error { case capture, invalidAudio }
         voice = .custom
         status = "Custom voice ready. Record a phrase or use your current take."
     }
+    @Published var importMessage = ""
+    @Published var importing = false
     func importVoice(_ url: URL) {
         guard !busy else { return }
         busy = true
+        importing = true
+        importMessage = "Reading " + url.lastPathComponent + "…"
         status = "Building voice profile…"
         let id = generation
         task = Task {
-            defer { if generation == id { busy = false } }
+            defer { if generation == id { busy = false; importing = false } }
             do {
                 let bytes = try await Task.detached(priority: .userInitiated) {
-                    try VoiceProfile.fromFile(url)
+                    defer {
+                        let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+                        if url.resolvingSymlinksInPath().path.hasPrefix(tmp) {
+                            try? FileManager.default.removeItem(at: url)
+                        }
+                    }
+                    return try VoiceProfile.fromFile(url)
                 }.value
                 guard generation == id else { return }
                 useProfile(bytes)
-            } catch { if generation == id { status = error.localizedDescription } }
+                importMessage = "Imported " + url.lastPathComponent + ". Custom selected. Tap Save to keep the profile."
+            } catch {
+                if generation == id {
+                    importMessage = "Import failed. " + error.localizedDescription + " Try a downloaded PCM WAV or M4A in On My iPhone."
+                    status = importMessage
+                }
+            }
         }
     }
     @Published var status = "Ready"
@@ -234,6 +274,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     }
 
     func reset() {
+        if importing { importing = false; importMessage = "Import interrupted. Choose the file again." }
         signal = nil
         generation = UUID()
         task?.cancel()
@@ -387,7 +428,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Direct · V8") {
+                Section("Direct · V9") {
                     Picker("Voice", selection: $probe.voice) {
                         ForEach(Voice.allCases.filter { $0 != .custom || probe.profile != nil }, id: \.self) { option in
                             Text(option.title).tag(option)
@@ -405,7 +446,9 @@ struct ContentView: View {
                 }
                 Section("Custom voice") {
                     Text("Use your own voice or a speaker who gave permission. Choose a clean 10–30 second clip with one speaker and no music. Longer files use the first 30 seconds.").font(.footnote)
-                    Button("Import audio from Files") { choosingFile = true }
+                    Button("Import audio from Files") { probe.importMessage = ""; choosingFile = true }
+                    if probe.importing { ProgressView() }
+                    if !probe.importMessage.isEmpty { Text(probe.importMessage).font(.callout) }
                     Button("Record 15-second reference") { probe.record(reference: true) }
                     if probe.profile != nil {
                         if probe.saved {
@@ -420,7 +463,7 @@ struct ContentView: View {
                     if probe.profile != nil || probe.stored {
                         Button("Remove custom voice", role: .destructive) { confirmDelete = true }
                     }
-                    Text("The app only saves a voice profile if you choose Save. Reference audio is not copied to storage.").font(.footnote)
+                    Text("The app only saves a voice profile if you choose Save. Files supplies a temporary copy for processing.").font(.footnote)
                 }.disabled(probe.busy)
                 Section("Compare one recording") {
                     Text(probe.status)
@@ -445,10 +488,11 @@ struct ContentView: View {
                 }
             }.navigationTitle("VoiceShift Direct")
         }
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.audio]) { result in
-            switch result {
-            case .success(let url): probe.importVoice(url)
-            case .failure(let error): probe.status = error.localizedDescription
+        .sheet(isPresented: $choosingFile) {
+            ReferencePicker { url in
+                choosingFile = false
+                if let url { probe.importVoice(url) }
+                else { probe.importMessage = "No file selected." }
             }
         }
         .confirmationDialog("Replace the saved profile?", isPresented: $confirmReplace) {
@@ -458,6 +502,6 @@ struct ContentView: View {
             Button("Remove", role: .destructive) { probe.removeProfile() }
         }
         .onChange(of: phase) { _, next in if next == .background { probe.reset() } }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in probe.reset() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in if !probe.importing { probe.reset() } }
     }
 }

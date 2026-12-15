@@ -56,7 +56,21 @@ samples,sr=sf.read(sorted(pathlib.Path("test_wavs").rglob("*.wav"))[0],always_2d
 samples=resample_poly(samples.mean(1),22050,sr)[:110250]
 audio=torch.tensor(np.pad(samples,(0,n-len(samples))),dtype=torch.float32).reshape(1,1,n)
 presets = {"India":"en-india","US":"en-us","Nova":"en-newest","Rowan":"en-br","Atlas":"en-au","Hana":"jp"}
+synthetic={}
+with torch.no_grad():
+    for name in ("Bass","Velvet"):
+        x,sr=sf.read("../stock/"+name+".wav")
+        x=resample_poly(x,22050,round(sr*(0.90 if name=="Bass" else 1.0)))
+        parts=[]
+        for start in range(0,len(x)-110249,110250):
+            y=x[start:start+110250]
+            y=np.pad(y*0.75/np.max(np.abs(y)),(0,n-len(y)))
+            parts.append(model.profile(torch.tensor(y,dtype=torch.float32).reshape(1,1,n))[1])
+        assert len(parts)>=2
+        synthetic[name]=torch.stack(parts).mean(0)
+        presets[name]=name
 def voice(key):
+    if key in synthetic: return synthetic[key]
     return weights("base_speakers/ses/"+key+".pth").reshape(1,256,1).float()
 style=voice("en-india")
 full=torch.ones(1,1,1)
