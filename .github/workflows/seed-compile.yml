@@ -1,4 +1,5 @@
 name: Seed native compile
+run-name: Seed Tiny iPhone preview on macOS 26
 on:
   push:
     paths:
