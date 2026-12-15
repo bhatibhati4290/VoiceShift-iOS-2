@@ -1,5 +1,5 @@
 import Foundation
-import OnnxRuntimeBindings
+
 
 enum SeedError: LocalizedError {
     case invalid(String)
@@ -10,28 +10,27 @@ enum SeedError: LocalizedError {
 
 final class SeedEngine {
     let directory: URL
-    private let env: ORTEnv
-    private let options: ORTSessionOptions
-    init(_ directory: URL) throws {
-        self.directory = directory
-        env = try ORTEnv(loggingLevel: .warning)
-        options = try ORTSessionOptions()
-        try options.setIntraOpNumThreads(2)
-        try options.setGraphOptimizationLevel(.basic)
+    init(_ directory: URL) throws { self.directory = directory }
+    private final class Net {
+        let handle: UnsafeMutableRawPointer
+        init(_ path: String) throws {
+            guard let value = seed_open(path) else { throw SeedError.invalid(String(cString: seed_error())) }
+            handle = value
+        }
+        deinit { seed_close(handle) }
     }
-    private func session(_ name: String) throws -> ORTSession {
-        try ORTSession(env: env, modelPath: directory.appendingPathComponent(name + ".onnx").path, sessionOptions: options)
-    }
-    private func run(_ net: ORTSession, _ input: [Float]) throws -> [Float] {
+    private func session(_ name: String) throws -> Net {
         try Task.checkCancellation()
-        let bytes = input.withUnsafeBytes { NSMutableData(bytes: $0.baseAddress, length: $0.count) }
-        let tensor = try ORTValue(tensorData: bytes, elementType: .float, shape: [NSNumber(value: input.count)])
-        let outputs = try net.run(withInputs: ["input": tensor], outputNames: ["output"], runOptions: nil)
-        guard let value = outputs["output"] else { throw SeedError.invalid("No model output.") }
-        let data = try value.tensorData()
-        let result = Array(UnsafeBufferPointer(start: data.bytes.assumingMemoryBound(to: Float.self), count: data.length / 4))
-        guard !result.isEmpty, result.allSatisfy({ $0.isFinite }) else { throw SeedError.invalid("Invalid model output.") }
-        return result
+        return try Net(directory.appendingPathComponent(name + ".onnx").path)
+    }
+    private func run(_ net: Net, _ input: [Float]) throws -> [Float] {
+        try Task.checkCancellation()
+        var output = [Float](repeating: 0, count: 200000)
+        let count = seed_run(net.handle, input, Int64(input.count), &output, 200000)
+        guard count > 0 else { throw SeedError.invalid(String(cString: seed_error())) }
+        output.removeLast(output.count - Int(count))
+        guard output.allSatisfy({ $0.isFinite }) else { throw SeedError.invalid("Invalid model output.") }
+        return output
     }
     func convert(source: [Float], reference: [Float], steps: Int, progress: (String) -> Void) throws -> [Float] {
         guard source.count == 110250, reference.count == 110250, (1...12).contains(steps) else { throw SeedError.invalid("Unexpected duration.") }

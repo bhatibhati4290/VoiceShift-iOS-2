@@ -6,6 +6,7 @@ on:
       - '.github/workflows/seed-compile.yml'
 permissions:
   contents: read
+  actions: read
 jobs:
   compile:
     runs-on: macos-26
@@ -14,25 +15,64 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build unsigned device app and native smoke tool
+      - name: Get Microsoft ONNX Runtime 1.22 for iOS and macOS
         run: |
           set -eu
+          cd SeedLab
+          curl --retry 3 -fsSL https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.22.0/microsoft.ml.onnxruntime.1.22.0.nupkg -o ort.zip
+          unzip -q ort.zip -d ort
+          ls -l ort/runtimes/{ios,osx-arm64}/native/
+          unzip -q ort/runtimes/ios/native/onnxruntime.xcframework.zip -d unpack
+          cp -R "$(find unpack -name onnxruntime.xcframework -type d | head -1)" .
+          mkdir headers
+          cp "$(dirname "$(find onnxruntime.xcframework ort -name onnxruntime_cxx_api.h | head -1)")/"*.h headers/
+          ls headers
           brew install xcodegen
+      - name: Compile device app with signing disabled
+        run: |
+          set -eu
           cd SeedLab
           xcodegen generate
-          for name in SeedCheck SeedLab; do
-            target='generic/platform=iOS'
-            if [ "$name" = SeedCheck ]; then target='platform=macOS'; fi
-            xcodebuild -project SeedLab.xcodeproj -scheme "$name" -configuration Release -destination "$target" -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project SeedLab.xcodeproj -scheme SeedLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir ../Payload
+          cp -R build/Build/Products/Release-iphoneos/SeedLab.app ../Payload/
+          cp ort/LICENSE* ../Payload/SeedLab.app/ || true
+          otool -L ../Payload/SeedLab.app/SeedLab
+      - name: Compile macOS test from the same Swift engine
+        run: |
+          set -eu
+          cd SeedLab
+          lib="$PWD/ort/runtimes/osx-arm64/native"
+          clang++ -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
+          swiftc -O -import-objc-header Bridge.h main.swift SeedEngine.swift Bridge.o -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../SeedCheck
+          otool -L ../SeedCheck
+      - uses: actions/download-artifact@v4
+        with:
+          name: SeedCPU
+          path: Models
+          run-id: 49556172592
+          github-token: ${{ github.token }}
+      - name: Run native inference and check unsigned package
+        run: |
+          set -eu
+          /usr/bin/time -l ./SeedCheck "$PWD/Models"
+          app=Payload/SeedLab.app
+          for file in Content.onnx Profile.onnx Step.onnx Decode.onnx noise.bin; do
+            test -s "Models/$file"
+            cp "Models/$file" "$app/"
+            cmp "Models/$file" "$app/$file"
           done
-          mkdir -p package/Payload
-          cp -R build/Build/Products/Release-iphoneos/SeedLab.app package/Payload/
-          cp build/Build/Products/Release/SeedCheck package/
-          otool -L package/SeedCheck
-          otool -L package/Payload/SeedLab.app/SeedLab
-          tar czf ../seed-shell.tgz -C package .
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.seedlabpreview
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -d "$app/_CodeSignature"
+          lipo -verify_arch arm64 "$app/SeedLab"
+          du -h "$app"/*
+          zip -qr VoiceShift-Seed-Tiny-unsigned.ipa Payload
+          unzip -tq VoiceShift-Seed-Tiny-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: Seed-native-test-components
-          path: seed-shell.tgz
-          retention-days: 3
+          name: VoiceShift-Seed-Tiny-unsigned
+          path: VoiceShift-Seed-Tiny-unsigned.ipa
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
