@@ -36,8 +36,12 @@ private struct SpeechLevel {
 
 private enum Voice: String, CaseIterable {
     case india = "India"
-    case usa = "US"
-    var title: String { self == .india ? "India" : "US" }
+    case us = "US"
+    case nova = "Nova"
+    case rowan = "Rowan"
+    case atlas = "Atlas"
+    case hana = "Hana"
+    var title: String { rawValue }
 }
 
 private struct Take {
@@ -83,7 +87,7 @@ private func render(_ samples: [Float], input: SpeechLevel, voice: Voice, softer
     let gain = input.gain(target: 0.055, limit: 5)
     let scaled = samples.map { $0 * gain }
     let padded = scaled + [Float](repeating: 0, count: modelFrames - frames)
-    let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded, alternate: voice == .usa, softer: softer)
+    let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded, preset: voice.rawValue, softer: softer)
     let result = Array(converted.prefix(frames))
     guard result != scaled, result != samples else { throw ProbeError.invalidAudio }
     return try Take(result)
@@ -134,15 +138,16 @@ private final class Clip {
 private enum ProbeError: Error { case capture, invalidAudio }
 
 @MainActor private final class Probe: ObservableObject {
-    let reader = LocalReader()
     @Published var softer = true
-    @Published var reading = false
     @Published var status = "Ready"
     @Published var busy = false
     @Published var micDB: Int?
-    @Published var voice: Voice = .india
-    @Published private var takes = [Voice: Take]()
-    var preview: Take? { takes[voice] }
+    @Published var voice: Voice = .nova
+    @Published private var takes = [String: Take]()
+    @Published private var signal: [Float]?
+    var hasTake: Bool { signal != nil }
+    var key: String { voice.rawValue + (softer ? "Soft" : "") }
+    var preview: Take? { takes[key] }
     @Published var route = ""
     private let session = AVAudioSession.sharedInstance()
     private var engine = AVAudioEngine()
@@ -161,7 +166,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     }
 
     func reset() {
-        reader.clear()
+        signal = nil
         generation = UUID()
         task?.cancel()
         closeAudio()
@@ -214,27 +219,9 @@ private enum ProbeError: Error { case capture, invalidAudio }
                     status = "Very little sound detected. Check the selected microphone."
                     return
                 }
-                if reading {
-                    status = "Recognizing on this iPhone…"
-                    let gain = inputLevel.gain(target: 0.065, limit: 5)
-                    let words = await reader.recognize(samples.map { $0 * gain })
-                    guard id == generation else { return }
-                    reader.text = words
-                    status = words.isEmpty ? "No words recognized. You can type a correction." : "Review the words, then play."
-                    return
-                }
-                let soft = softer
-                var rendered = [Voice: Take]()
-                for option in Voice.allCases {
-                    status = "Converting locally · " + option.title
-                    let take = try await Task.detached(priority: .userInitiated) {
-                        try autoreleasepool { try render(samples, input: inputLevel, voice: option, softer: soft) }
-                    }.value
-                    guard id == generation else { return }
-                    rendered[option] = take
-                }
-                takes = rendered
-                status = rawLevel.peak >= 0.99 ? "Ready · Input may be clipped. Speak more softly." : "Both versions ready"
+                signal = samples
+                try await convert(samples, id: id)
+                if id == generation && rawLevel.peak >= 0.99 { status = "Ready · Input may be clipped. Speak more softly." }
             } catch NeuralVoiceEngine.EngineError.missingModel {
                 if id == generation { status = "Microphone works. No model installed." }
             } catch {
@@ -250,18 +237,31 @@ private enum ProbeError: Error { case capture, invalidAudio }
         startPlayback(preview)
     }
 
-    func revoice(_ words: String) {
-        guard !busy else { return }
-        guard words.utf16.count <= 600 else { status = "Please use a shorter sentence."; return }
+    private func convert(_ samples: [Float], id: UUID) async throws {
+        let option = voice, soft = softer, target = key
+        status = "Converting · " + option.title
+        let take = try await Task.detached(priority: .userInitiated) {
+            try autoreleasepool { try render(samples, input: SpeechLevel(samples), voice: option, softer: soft) }
+        }.value
+        guard generation == id else { return }
+        takes[target] = take
+        status = "Ready"
+    }
+
+    func listen() {
+        guard !busy, let samples = signal else { return }
+        if preview != nil { play(); return }
         busy = true
-        status = "Generating speech locally…"
         let id = generation
         task = Task {
-            let samples = await reader.synthesize(words)
-            guard generation == id else { return }
-            guard let samples else { status = "Speech generation failed. Check the text."; busy = false; return }
-            status = "Playing revoiced speech"
-            startPlayback(samples)
+            do {
+                try await convert(samples, id: id)
+                guard id == generation else { return }
+                busy = false
+                play()
+            } catch {
+                if id == generation { busy = false; status = "Conversion failed. No audio played." }
+            }
         }
     }
 
@@ -289,7 +289,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                     guard let self, self.generation == id else { return }
                     self.closeAudio()
                     self.busy = false
-                    if self.reading { self.status = "Ready" }
+                    self.status = "Ready"
                 }
             }
             node.play()
@@ -303,37 +303,25 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("VoiceShift · V6") {
-                    Picker("Method", selection: $probe.reading) {
-                        Text("Direct").tag(false)
-                        Text("Revoice").tag(true)
-                    }.pickerStyle(.segmented).disabled(probe.busy)
-                    .onChange(of: probe.reading) { _, _ in probe.reset() }
-                }
-                if probe.reading {
-                    ReaderSettings(reader: probe.reader, busy: probe.busy, play: probe.revoice)
-                } else {
-                Section("OpenVoice V2 · Stock voices") {
+                Section("Direct · V7") {
                     Picker("Voice", selection: $probe.voice) {
                         ForEach(Voice.allCases, id: \.self) { option in
                             Text(option.title).tag(option)
                         }
-                    }.pickerStyle(.segmented).disabled(probe.busy)
+                    }.pickerStyle(.menu).disabled(probe.busy)
                     Picker("Conversion", selection: $probe.softer) {
                         Text("Softer · 80%").tag(true)
                         Text("Original · 100%").tag(false)
                     }.pickerStyle(.segmented).disabled(probe.busy)
-                    .onChange(of: probe.softer) { _, _ in probe.reset() }
-                    Text("Softer keeps more of your vocal tone. Changing strength clears the take.").font(.footnote)
-                    Button("Play " + probe.voice.title + " example") { probe.play(example: true) }.disabled(probe.busy)
-                    Text("Speak Hindi or English directly. India and US are voice presets. The examples use prerecorded speech.").font(.footnote)
+                    Text("Try Nova at 80% or Rowan at 100%. Softer preserves more of your own voice.").font(.footnote)
+                    Button("Play example · " + probe.voice.title) { probe.play(example: true) }.disabled(probe.busy)
                 }
-                }
-                Section("Microphone test") {
+                Section("Compare one recording") {
                     Text(probe.status)
-                    Button("Record 5 seconds") { probe.record() }.disabled(probe.busy)
-                    if probe.preview != nil {
-                        Button("Play my clip · " + probe.voice.title) { probe.play() }.disabled(probe.busy)
+                    Button(probe.hasTake ? "Replace recording · 5 s" : "Record 5 seconds") { probe.record() }.disabled(probe.busy)
+                    if probe.hasTake {
+                        Button("Play my clip · " + probe.voice.title) { probe.listen() }.disabled(probe.busy)
+                        Text("Switch voice or strength and tap Play my clip again. Each version is converted once.").font(.footnote)
                     }
                     Button("Stop and clear", role: .destructive) { probe.reset() }
                 }
@@ -346,12 +334,10 @@ struct ContentView: View {
                         Text("Closer to 0 dBFS is louder. Use your normal speaking voice.").font(.footnote)
                     }
                 }
-                if !probe.reading {
                 Section("Local preview") {
-                    Text("Speak Hindi, English or a mix. No transcription is needed. The presets change vocal tone, not the language. Only converted audio plays. Audio stays in memory and clears when you leave the app. No call audio is routed.")
+                    Text("Speak Hindi, English or a mix. No transcription is needed. The presets change vocal tone, not the language. Only converted audio plays. The five-second input and converted versions stay in memory until you clear, replace, or background the app. No call audio is routed.")
                 }
-                }
-            }.navigationTitle("VoiceShift")
+            }.navigationTitle("VoiceShift Direct")
         }
         .onChange(of: phase) { _, next in if next == .background { probe.reset() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in probe.reset() }

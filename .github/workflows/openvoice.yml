@@ -1,11 +1,10 @@
-name: OpenVoice preview
+name: OpenVoice Direct V7
 on:
   workflow_dispatch:
   push:
     paths:
       - '.github/workflows/openvoice.yml'
       - 'tools/export_openvoice.py'
-      - 'tools/bundle_speech.sh'
       - 'Sources/**'
       - 'project.yml'
 permissions:
@@ -37,7 +36,7 @@ jobs:
           cp -R samples/test_wavs ov/
           cp tools/export_openvoice.py ov/
           cd ov
-          for file in converter/config.json converter/checkpoint.pth base_speakers/ses/en-india.pth base_speakers/ses/en-us.pth; do
+          for file in converter/config.json converter/checkpoint.pth base_speakers/ses/en-india.pth base_speakers/ses/en-us.pth base_speakers/ses/{en-au,en-br,en-newest,jp}.pth; do
             mkdir -p "$(dirname "$file")"
             curl -fsSL --retry 2 "https://huggingface.co/myshell-ai/OpenVoiceV2/resolve/main/$file" -o "$file"
             shasum -a 256 "$file"
@@ -46,6 +45,10 @@ jobs:
           echo "ad03d946757e95fe9e13239aa4b11071d98f22316f604f34b1a0b4bdf41cda48  base_speakers/ses/en-india.pth" | shasum -a 256 -c -
           echo "0d092d4af0815a4bfbc6105b65621ab68dc4c61b2f55044d8a66968a34947c32  base_speakers/ses/en-us.pth" | shasum -a 256 -c -
           echo "9652c27e92b6b2a91632590ac9962ef7ae2b712e5c5b7f4c34ec55ee2b37ab9e  converter/checkpoint.pth" | shasum -a 256 -c -
+          echo "5e9782233deef51fc5289d05ad4dd4ce12b196e282eccf6b6db6256bbd02daaa  base_speakers/ses/en-au.pth" | shasum -a 256 -c -
+          echo "2bf5a88025cfd10473b25d65d5c0e608338ce4533059c5f9a3383e69c812d389  base_speakers/ses/en-br.pth" | shasum -a 256 -c -
+          echo "6a3798229b1114f0e9cc137b33211809def7dda5a8a9398d5a112c0b42699177  base_speakers/ses/en-newest.pth" | shasum -a 256 -c -
+          echo "7b645ff428de4a57a22122318968f1e6127ac81fda2e2aa66062deccd3864416  base_speakers/ses/jp.pth" | shasum -a 256 -c -
       - name: Convert and test
         working-directory: ov
         run: |
@@ -59,14 +62,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
-          name: OpenVoice-examples
+          name: Direct-V7-examples
           path: ov/*.wav
           if-no-files-found: error
       - name: Build unsigned iPhone preview
         if: runner.os == 'macOS'
         run: |
           set -eu
-          bash tools/bundle_speech.sh
           brew install xcodegen
           xcodegen generate
           xcodebuild -project VoiceShift.xcodeproj -scheme VoiceShift -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
@@ -76,20 +78,21 @@ jobs:
           xcrun coremlcompiler compile ov/Tone.mlpackage "$app"
           test -s "$app/Tone.mlmodelc/weights/weight.bin"
           cp ov/LICENSE "$app/OpenVoice-LICENSE.txt"
-          cp -R SpeechAssets "$app/"
-          for file in small-encoder.int8.onnx small-decoder.int8.onnx small-tokens.txt hi/model.onnx en/model.onnx espeak-ng-data/phontab; do
-            test -s "$app/SpeechAssets/$file"
+          for preset in India US Nova Rowan Atlas Hana; do
+            test "$(wc -c < "ov/$preset.voice")" -eq 1024
+            cp "ov/$preset.voice" "$app/"
+            for suffix in "" Soft; do
+              f="ov/$preset$suffix.f32"
+              test "$(wc -c < "$f")" -eq 441000
+              cp "$f" "$app/"
+            done
           done
-          for preset in India US IndiaSoft USSoft; do
-            test "$(wc -c < "ov/$preset.f32")" -eq 441000
-            cp "ov/$preset.f32" "$app/"
-          done
-          zip -qr VoiceShift-V6-unsigned.ipa Payload
+          zip -qr VoiceShift-Direct-V7-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           compression-level: 0
-          name: VoiceShift-V6
-          path: VoiceShift-V6-unsigned.ipa
+          name: VoiceShift-Direct-V7
+          path: VoiceShift-Direct-V7-unsigned.ipa
           if-no-files-found: error
           retention-days: 7

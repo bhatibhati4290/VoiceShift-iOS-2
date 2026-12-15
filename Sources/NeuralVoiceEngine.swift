@@ -20,12 +20,15 @@ final class NeuralVoiceEngine {
         model = try MLModel(contentsOf: url, configuration: config)
     }
 
-    func convert(_ samples: [Float], alternate: Bool = false, softer: Bool = false) throws -> [Float] {
+    func convert(_ samples: [Float], preset: String, softer: Bool = false) throws -> [Float] {
         guard samples.count == sampleCount else { throw EngineError.invalidShape }
         let input = try MLMultiArray(shape: [1, 1, NSNumber(value: sampleCount)], dataType: .float32)
         for i in samples.indices { input[i] = NSNumber(value: samples[i].isFinite ? samples[i] : 0) }
-        let style = try MLMultiArray(shape: [1,1,1], dataType: .float32)
-        style[0] = NSNumber(value: alternate ? 1 : 0)
+        guard let url = Bundle.main.url(forResource: preset, withExtension: "voice") else { throw EngineError.missingModel }
+        let embedding = try Data(contentsOf: url)
+        guard embedding.count == 256 * MemoryLayout<Float>.size else { throw EngineError.invalidShape }
+        let style = try MLMultiArray(shape: [1,256,1], dataType: .float32)
+        _ = embedding.copyBytes(to: style.dataPointer.assumingMemoryBound(to: UInt8.self), count: embedding.count)
         let strength = try MLMultiArray(shape: [1,1,1], dataType: .float32)
         strength[0] = NSNumber(value: Float(softer ? 0.8 : 1))
         let features = try MLDictionaryFeatureProvider(dictionary: ["audio": MLFeatureValue(multiArray: input), "style": MLFeatureValue(multiArray: style), "strength": MLFeatureValue(multiArray: strength)])
@@ -37,7 +40,4 @@ final class NeuralVoiceEngine {
         return result
     }
 
-    func convertOrSilence(_ samples: [Float]) -> [Float] {
-        (try? convert(samples)) ?? Array(repeating: 0, count: sampleCount)
-    }
 }

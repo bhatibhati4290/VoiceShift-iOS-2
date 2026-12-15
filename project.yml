@@ -6,13 +6,13 @@ targets:
   VoiceShift:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources:
+      - Sources/VoiceShift.swift
+      - Sources/NeuralVoiceEngine.swift
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.prototype
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.directpreview
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Test local microphone capture."
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/SpeechBridge.h
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Native"
-        OTHER_LDFLAGS: "$(inherited) $(SRCROOT)/Native/libsherpa-onnx.a $(SRCROOT)/Native/onnxruntime.a -lc++ -lz -framework Foundation -framework Accelerate -framework CoreML"
+        INFOPLIST_KEY_CFBundleDisplayName: "VoiceShift Direct"
         SWIFT_VERSION: "5.0"

@@ -33,9 +33,9 @@ with torch.no_grad(),open(folder/"scores.csv","w") as out:
         print("SOURCE",j,score(level(x)))
         audio=torch.tensor(np.pad(x,(0,n-len(x))),dtype=torch.float32).reshape(1,1,n)
         for k,v in zip(names,voices):
-            model.india.copy_(v.reshape(1,256,1))
+            selector=v.reshape(1,256,1)
             for strength in (80,100):
-                y=model(audio,torch.zeros(1,1,1),torch.ones(1,1,1)*(strength/100)).numpy().reshape(-1)[:110250]
+                y=model(audio,selector,torch.ones(1,1,1)*(strength/100)).numpy().reshape(-1)[:110250]
                 assert np.isfinite(y).all() and np.std(y)>1e-5
                 y=level(y)
                 value=round(score(y),4)

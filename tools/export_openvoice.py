@@ -27,8 +27,6 @@ class Convert(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.model = net
-        self.register_buffer("india", weights("base_speakers/ses/en-india.pth").reshape(1,256,1).float())
-        self.register_buffer("us", weights("base_speakers/ses/en-us.pth").reshape(1,256,1).float())
         basis = torch.fft.rfft(torch.eye(1024),dim=1).T
         self.register_buffer("kernel", (torch.cat([basis.real,basis.imag])*torch.hann_window(1024)).unsqueeze(1))
         self.register_buffer("noise",torch.randn(1,192,431)*0.3)
@@ -37,7 +35,7 @@ class Convert(torch.nn.Module):
         re, im = F.conv1d(x,self.kernel,stride=256).chunk(2,1)
         spec = torch.sqrt(re*re+im*im+1e-6)
         src = self.model.ref_enc(spec.transpose(1,2).contiguous()).unsqueeze(-1)
-        tgt = self.india + style*(self.us-self.india)
+        tgt = style
         tgt = tgt + (1.0-strength)*(src-tgt)
         mask = torch.ones((1,1,431))
         enc = self.model.enc_q
@@ -55,8 +53,12 @@ model = Convert().eval()
 samples,sr=sf.read(sorted(pathlib.Path("test_wavs").rglob("*.wav"))[0],always_2d=True)
 samples=resample_poly(samples.mean(1),22050,sr)[:110250]
 audio=torch.tensor(np.pad(samples,(0,n-len(samples))),dtype=torch.float32).reshape(1,1,n)
-style=torch.zeros(1,1,1)
-full=torch.ones_like(style)
+presets = {"India":"en-india","US":"en-us","Nova":"en-newest","Rowan":"en-br","Atlas":"en-au","Hana":"jp"}
+def voice(key):
+    return weights("base_speakers/ses/"+key+".pth").reshape(1,256,1).float()
+style=voice("en-india")
+full=torch.ones(1,1,1)
+variants = [(name+suffix,key,suffix) for suffix in ("","Soft") for name,key in presets.items()]
 with torch.no_grad():
     ref=model(audio,style,full)
     assert ref.shape==audio.shape and torch.isfinite(ref).all() and ref.std()>1e-5
@@ -67,11 +69,12 @@ with torch.no_grad():
     ml=ct.convert(traced,inputs=[ct.TensorType(name="audio",shape=audio.shape),ct.TensorType(name="style",shape=style.shape),ct.TensorType(name="strength",shape=full.shape)],
                   outputs=[ct.TensorType(name="converted")],minimum_deployment_target=ct.target.iOS18,
                   compute_precision=ct.precision.FLOAT32,compute_units=ct.ComputeUnit.CPU_ONLY,skip_model_load=True)
-    for i,name in enumerate(["India","US","IndiaSoft","USSoft"]):
-        selector=style+(i%2)
-        strength=full if i<2 else full*0.8
+    for i,(name,key,suffix) in enumerate(variants):
+        selector=voice(key)
+        if not suffix: selector.numpy().astype("<f4").tofile(name+".voice")
+        strength=full if not suffix else full*0.8
         expected=model(audio,selector,strength).numpy()
-        if i>=2:
+        if suffix:
             original=np.load(name[:-4]+".npz")["expected"]
             assert not np.allclose(expected,original)
         assert np.isfinite(expected).all() and np.std(expected)>1e-5 and not np.allclose(expected,audio.numpy())
@@ -88,7 +91,9 @@ if not skip:
 import numpy as np
 import coremltools as ct
 ml = ct.models.MLModel("Tone.mlpackage", compute_units=ct.ComputeUnit.CPU_ONLY)
-for name in ("India", "US","IndiaSoft","USSoft"):
+import pathlib
+for datafile in sorted(pathlib.Path(".").glob("*.npz")):
+    name=datafile.stem
     data = np.load(name+".npz")
     expected = data["expected"]
     actual = ml.predict({"audio":data["audio"],"style":data["style"],"strength":data["strength"]})["converted"]
