@@ -27,8 +27,8 @@ jobs:
           import soundfile as sf
           k=Kokoro("kokoro-v1.0.onnx","voices-v1.0.bin")
           phrase="Hey, how was your day? I was just thinking about that little place we found by the river. We could meet there after dinner, watch the lights come on across the water, and walk home together. Let me know what you think."
-          for name,voice,rate in [("Bass","am_michael",0.9),("Velvet","af_heart",1.0)]:
-              x,sr=k.create(phrase,voice=voice,speed=rate,lang="en-us")
+          for name,voice,rate in [("Bass","am_michael",0.9),("Velvet","af_heart",1.01)]:
+              x,sr=k.create(phrase,voice=voice,speed=rate + 0.001,lang="en-us")
               assert len(x)>=10*sr
               sf.write(name+".wav",x,sr)
           PY
