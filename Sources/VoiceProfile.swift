@@ -27,28 +27,47 @@ enum VoiceProfile {
         let hz = input.sampleRate
         guard hz >= 8000, hz <= 192000, input.channelCount > 0, input.channelCount <= 8 else { throw ProfileFailure.invalid }
         guard Double(file.length) >= hz * 10 else { throw ProfileFailure.tooShort }
-        guard let output = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1),
-              let converter = AVAudioConverter(from: input, to: output),
-              let dest = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: AVAudioFrameCount(30 * rate + 1024)),
-              let source = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 8192)
-        else { throw ProfileFailure.invalid }
-        converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
-        converter.downmix = true
-        var err: NSError?
-        var failed = false
-        let status = converter.convert(to: dest, error: &err) { count, flag in
-            do {
-                try file.read(into: source, frameCount: min(count, source.frameCapacity))
-                if source.frameLength > 0 {
-                    flag.pointee = .haveData
-                    return source
-                }
-            } catch { failed = true }
-            flag.pointee = .endOfStream
-            return nil
+        // Read exactly the available frames. Some decoders report a read past EOF as an error.
+        guard let mono = AVAudioFormat(standardFormatWithSampleRate: hz, channels: 1),
+              let source = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 8192),
+              let mixed = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: UInt32(min(file.length,Int64(30*hz)))),
+              let target = mixed.floatChannelData?[0] else { throw ProfileFailure.invalid }
+        var used = 0
+        while used < Int(mixed.frameCapacity) {
+            let count = min(Int(source.frameCapacity), Int(mixed.frameCapacity)-used)
+            try file.read(into: source, frameCount: UInt32(count))
+            let n = Int(source.frameLength)
+            if n == 0 { break }
+            guard let channels = source.floatChannelData else { throw ProfileFailure.invalid }
+            for i in 0..<n {
+                var sum: Float = 0
+                for c in 0..<Int(input.channelCount) { sum += channels[c][i] }
+                target[used+i] = sum / Float(input.channelCount)
+            }
+            used += n
         }
-        guard !failed, status != .error, let data = dest.floatChannelData?[0] else { throw ProfileFailure.invalid }
-        var values = Array(UnsafeBufferPointer(start: data, count: min(Int(dest.frameLength),30 * rate)))
+        mixed.frameLength = UInt32(used)
+        guard used > 0 else { throw ProfileFailure.invalid }
+        var values: [Float]
+        if hz == Double(rate) {
+            values = Array(UnsafeBufferPointer(start:target, count:used))
+        } else {
+            guard let output = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1),
+                  let converter = AVAudioConverter(from: mono, to: output),
+                  let dest = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: UInt32(30 * rate + 1024))
+            else { throw ProfileFailure.invalid }
+            var sent = false
+            var err: NSError?
+            let status = converter.convert(to: dest, error: &err) { _, flag in
+                if sent { flag.pointee = .endOfStream; return nil }
+                sent = true
+                flag.pointee = .haveData
+                return mixed
+            }
+            if let err { throw err }
+            guard status != .error, let data = dest.floatChannelData?[0] else { throw ProfileFailure.invalid }
+            values = Array(UnsafeBufferPointer(start:data, count:min(Int(dest.frameLength),30*rate)))
+        }
         // Account for fractional resampler delay only after checking source duration.
         if values.count >= 2 * size - 512 && values.count < 2 * size {
             values += Array(repeating: 0, count: 2 * size - values.count)

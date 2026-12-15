@@ -5,7 +5,9 @@ func sample(_ seconds: Int, silent: Bool = false) throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
     let rate = 48000
     let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2)!
-    let file = try AVAudioFile(forWriting: url, settings: format.settings)
+    var settings = format.settings
+    settings[AVLinearPCMIsNonInterleaved] = false
+    let file = try AVAudioFile(forWriting: url, settings: settings)
     let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(seconds * rate))!
     buffer.frameLength = buffer.frameCapacity
     for i in 0..<(seconds * rate) {
@@ -27,8 +29,10 @@ func check() throws {
     catch ProfileFailure.tooShort {}
     do { _ = try VoiceProfile.fromFile(quiet); fatalError("Silent input accepted") }
     catch ProfileFailure.weak {}
+    fputs("PASS short and silent file rejection\n", stderr)
     let bytes = try VoiceProfile.fromFile(valid)
     precondition(bytes.count == 1024)
+    fputs("PASS 10s stereo import\n", stderr)
     let engine = try NeuralVoiceEngine(sampleCount: 431 * 256)
     let data = try Data(contentsOf: URL(fileURLWithPath: "ov/India.f32"))
     var x = [Float](repeating: 0, count: 431 * 256)

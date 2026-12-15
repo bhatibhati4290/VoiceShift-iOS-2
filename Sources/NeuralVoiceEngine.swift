@@ -34,7 +34,7 @@ final class NeuralVoiceEngine {
         guard amount >= 0.65 && amount <= 1 else { throw EngineError.invalidShape }
         guard embedding.count == 256 * MemoryLayout<Float>.size else { throw EngineError.invalidShape }
         let style = try MLMultiArray(shape: [1,256,1], dataType: .float32)
-        _ = embedding.copyBytes(to: style.dataPointer.assumingMemoryBound(to: UInt8.self), count: embedding.count)
+        embedding.copyBytes(to: style.dataPointer.assumingMemoryBound(to: UInt8.self), count: embedding.count)
         let strength = try MLMultiArray(shape: [1,1,1], dataType: .float32)
         strength[0] = NSNumber(value: amount)
         let features = try MLDictionaryFeatureProvider(dictionary: ["audio": MLFeatureValue(multiArray: input), "style": MLFeatureValue(multiArray: style), "strength": MLFeatureValue(multiArray: strength)])
