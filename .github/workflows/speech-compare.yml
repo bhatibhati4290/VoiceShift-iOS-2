@@ -1,0 +1,65 @@
+name: Speech comparison
+on:
+  push:
+    paths:
+      - '.github/workflows/speech-compare.yml'
+      - 'tools/compare_speech.py'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '180'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU inference dependencies
+        run: |
+          pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==1.26.4 scipy==1.13.1 librosa==0.10.2 munch einops descript-audio-codec==1.0.0 soundfile transformers==4.46.3 huggingface-hub==0.30.2 pyyaml hydra-core accelerate==1.2.1 resemblyzer==0.1.4 setuptools==75.8.0
+      - name: Fetch pinned model code and public checkpoints
+        run: |
+          set -eu
+          git init seed
+          git -C seed fetch --depth=1 https://github.com/Plachtaa/seed-vc.git 51383efd921027683c89e5348211d93ff12ac2a8
+          git -C seed checkout --detach FETCH_HEAD
+          sed -i 's/\.half()/\.float()/g' seed/inference.py
+          cd seed
+          for f in DiT_uvit_tat_xlsr_ema.pth config_dit_mel_seed_uvit_xlsr_tiny.yml; do
+            curl -fsSL --retry 3 "https://huggingface.co/Plachta/Seed-VC/resolve/main/$f" -o "$f"
+          done
+          cd ..
+          git init ov
+          git -C ov fetch --depth=1 https://github.com/myshell-ai/OpenVoice.git 74a1d147b17a8c3092dd5430504bd83ef6c7eb23
+          git -C ov checkout --detach FETCH_HEAD
+          cd ov
+          mkdir converter
+          for file in converter/config.json converter/checkpoint.pth; do
+            curl -fsSL --retry 3 "https://huggingface.co/myshell-ai/OpenVoiceV2/resolve/main/$file" -o "$file"
+          done
+          echo "9dfff60350b8c63f2c664efd92a61b2516efb22671466960f0e5dfebd881fa47  converter/config.json" | shasum -a 256 -c -
+          echo "9652c27e92b6b2a91632590ac9962ef7ae2b712e5c5b7f4c34ec55ee2b37ab9e  converter/checkpoint.pth" | shasum -a 256 -c -
+      - name: Fetch public LibriSpeech dev-clean
+        run: |
+          for host in www.openslr.org openslr.trmal.net openslr.elda.org; do
+            curl -fsSL --max-time 150 "https://$host/resources/12/dev-clean.tar.gz" -o dev.tgz && echo '42e2234ba48799c1f50f24a7926300a1  dev.tgz' | md5sum -c - && break
+          done
+          echo '42e2234ba48799c1f50f24a7926300a1  dev.tgz' | md5sum -c -
+          tar xzf dev.tgz
+      - name: Compare held-out speakers
+        run: python -u tools/compare_speech.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceShift-listening-test
+          path: listening/
+          retention-days: 7
+          if-no-files-found: error
