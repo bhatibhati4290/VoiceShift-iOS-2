@@ -120,13 +120,14 @@ private func prepareSpeech(_ samples: [Float]) -> [Float] {
     }
 }
 
-private func render(_ samples: [Float], input: SpeechLevel, voice: Voice, percent: Int, profile: Data?) throws -> Take {
+private func render(_ samples: [Float], input: SpeechLevel, voice: Voice, percent: Int, profile: Data?, balanced: Bool) throws -> Take {
     let gain = input.gain(target: 0.055, limit: 5)
     let scaled = samples.map { $0 * gain }
     let padded = scaled + [Float](repeating: 0, count: modelFrames - frames)
     let converted = try NeuralVoiceEngine(sampleCount: modelFrames).convert(padded, preset: voice.rawValue, amount: Float(percent)/100, custom: profile)
     let result = Array(converted.prefix(frames))
     guard result != scaled, result != samples else { throw ProbeError.invalidAudio }
+    if !balanced { return try Take(result) }
     return try Take(VoiceBalance.process(BurstControl.apply(result, source: scaled), preset: voice.rawValue))
 }
 
@@ -177,7 +178,25 @@ private final class Clip {
 private enum ProbeError: Error { case capture, invalidAudio }
 
 @MainActor private final class Probe: ObservableObject {
-    @Published var strength = 65.0
+    @Published var balanced = true
+    @Published private var temporaryStrength = 65.0
+    private func strengthKey(_ id: UUID) -> String { "voice.strength." + id.uuidString }
+    private var preferenceKey: String? {
+        if voice == .custom { return selectedID.map { strengthKey($0) } }
+        return "voice.strength." + voice.rawValue
+    }
+    var strength: Double {
+        get {
+            guard let key = preferenceKey else { return temporaryStrength }
+            let value = UserDefaults.standard.double(forKey: key)
+            return (10...100).contains(value) ? value : 65
+        }
+        set {
+            guard let key = preferenceKey else { temporaryStrength = newValue; return }
+            objectWillChange.send()
+            UserDefaults.standard.set(newValue, forKey: key)
+        }
+    }
     var percent: Int { Int(strength.rounded()) }
     @Published private(set) var profile: Data?
     @Published private(set) var library = [NamedVoice]()
@@ -220,6 +239,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         let item = NamedVoice(id: selectedID ?? UUID(), name: name, data: profile)
         do {
             try persist([item] + library.filter { $0.id != item.id })
+            if selectedID == nil { UserDefaults.standard.set(temporaryStrength, forKey: strengthKey(item.id)) }
             selectedID = item.id
             profileError = ""
             importMessage = "Saved on this phone as " + name
@@ -227,7 +247,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     }
     func removeProfile() {
         do {
-            if let id = selectedID { try persist(library.filter { $0.id != id }) }
+            if let id = selectedID { try persist(library.filter { $0.id != id }); UserDefaults.standard.removeObject(forKey: strengthKey(id)) }
             if voice == .custom { voice = .nova }
             profile = nil
             selectedID = nil
@@ -243,6 +263,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     }
     func useProfile(_ bytes: Data) {
         profile = bytes
+        temporaryStrength = 65
         selectedID = nil
         profileError = ""
         importMessage = ""
@@ -289,7 +310,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     @Published private var takes = [String: Take]()
     @Published private var signal: [Float]?
     var hasTake: Bool { signal != nil }
-    var key: String { voice.rawValue + String(percent) }
+    var key: String { voice.rawValue + String(percent) + (balanced ? "B" : "A") }
     var preview: Take? { takes[key] }
     @Published var route = ""
     private let session = AVAudioSession.sharedInstance()
@@ -389,14 +410,14 @@ private enum ProbeError: Error { case capture, invalidAudio }
         guard !busy else { return }
         if example {
             let id = generation, option = voice, amount = percent
-            let custom = option == .custom ? profile : nil
+            let custom = option == .custom ? profile : nil, useBalance = balanced
             busy = true
             status = "Converting example…"
             task = Task {
                 do {
                     let demo = try await Task.detached(priority: .userInitiated) {
                         let signal = try Take.exampleSamples()
-                        return try render(signal, input: SpeechLevel(signal), voice: option, percent: amount, profile: custom)
+                        return try render(signal, input: SpeechLevel(signal), voice: option, percent: amount, profile: custom, balanced: useBalance)
                     }.value
                     guard generation == id else { return }
                     startPlayback(demo.audio)
@@ -411,11 +432,11 @@ private enum ProbeError: Error { case capture, invalidAudio }
 
     private func convert(_ samples: [Float], id: UUID) async throws {
         let option = voice, amount = percent, target = key
-        let custom = option == .custom ? profile : nil
+        let custom = option == .custom ? profile : nil, useBalance = balanced
         if option == .custom && custom == nil { throw ProfileFailure.missing }
         status = "Converting · " + option.title
         let take = try await Task.detached(priority: .userInitiated) {
-            try autoreleasepool { try render(samples, input: SpeechLevel(samples), voice: option, percent: amount, profile: custom) }
+            try autoreleasepool { try render(samples, input: SpeechLevel(samples), voice: option, percent: amount, profile: custom, balanced: useBalance) }
         }.value
         guard generation == id else { return }
         if takes.count >= 12 { takes.removeAll() }
@@ -483,7 +504,6 @@ struct ContentView: View {
     @StateObject private var probe = Probe()
     @Environment(\.scenePhase) private var phase
     private var voiceList: some View {
-        NavigationStack {
             List {
                 if probe.profile != nil && probe.selectedID == nil {
                     Section("Preview") {
@@ -518,26 +538,30 @@ struct ContentView: View {
                     }
                 }
             }
+            .listStyle(.plain)
             .navigationTitle("Choose a voice")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { voices = false } } }
             .confirmationDialog("Discard the unsaved preview?", isPresented: $discard, titleVisibility: .visible) {
                 Button("Discard and switch", role: .destructive) {
                     if let item = pending { probe.select(item); voices = false }
                 }
             }
-        }
     }
     var body: some View {
         NavigationStack {
             List {
-                Section("Direct · V12") {
+                Section("Direct · V13") {
                     Button { voices = true } label: {
                         HStack { Text(probe.displayName); Spacer(); Image(systemName: "chevron.right") }
                     }
                     Stepper("Conversion · \(probe.percent)%", value: $probe.strength, in: 10...100, step: 1)
                     Slider(value: $probe.strength, in: 10...100, step: 1).accessibilityLabel("Conversion strength")
-                    Text("Lower settings keep more of your tone. Try 45–65% if words sound rough.").font(.footnote)
+                    Text("Each saved voice and preset remembers its strength.").font(.footnote)
+                    Picker("Converted playback", selection: $probe.balanced) {
+                        Text("A · Model only").tag(false)
+                        Text("B · Balanced").tag(true)
+                    }.pickerStyle(.segmented)
+                    Text("Both play converted speech. B adds volume spike control and bass correction on selected voices.").font(.footnote)
                     Button("Play example · " + probe.displayName) { probe.play(example: true) }
                 }.disabled(probe.busy)
                 Section("Custom voice") {
@@ -583,16 +607,16 @@ struct ContentView: View {
                 Section("Local preview") {
                     Text("Speak Hindi, English or a mix. No transcription is needed. The presets change vocal tone, not the language. Only converted audio plays. The five-second input and converted versions stay in memory until you clear, replace, or background the app. No call audio is routed.")
                 }
-            }.navigationTitle("VoiceShift Direct").navigationBarTitleDisplayMode(.inline)
+            }.navigationDestination(isPresented: $voices) { voiceList }
+            .navigationTitle("VoiceShift Direct").navigationBarTitleDisplayMode(.inline)
         }
-        .sheet(isPresented: $choosingFile) {
+        .fullScreenCover(isPresented: $choosingFile) {
             ReferencePicker { url in
                 choosingFile = false
                 if let url { probe.importVoice(url) }
                 else { probe.importMessage = "No file selected." }
             }
         }
-        .fullScreenCover(isPresented: $voices) { voiceList }
         .alert("Name your voice", isPresented: $naming) {
             TextField("Voice name", text: $name)
             Button("Save") { probe.saveProfile(name) }

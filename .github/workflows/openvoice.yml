@@ -1,4 +1,4 @@
-name: OpenVoice Direct V12
+name: OpenVoice Direct V13
 on:
   workflow_dispatch:
   push:
@@ -134,7 +134,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
-          name: Direct-V12-examples
+          name: Direct-V13-examples
           path: ov/*.wav
           if-no-files-found: error
       - name: Build unsigned iPhone preview
@@ -157,6 +157,7 @@ jobs:
           xcrun coremlcompiler compile ov/Profile.mlpackage "$app"
           test -s "$app/Profile.mlmodelc/weights/weight.bin"
           test -s "$app/Tone.mlmodelc/weights/weight.bin"
+          /usr/libexec/PlistBuddy -c 'Print :UILaunchScreen' "$app/Info.plist"
           cp ov/LICENSE "$app/OpenVoice-LICENSE.txt"
           for preset in India US Nova Rowan Atlas Hana Bass Velvet Amber Noir Miles Theo Iris Lena Evan Kai Maya Elle; do
             test "$(wc -c < "ov/$preset.voice")" -eq 1024
@@ -164,12 +165,12 @@ jobs:
           done
           test "$(wc -c < ov/Demo.f32)" -eq 441000
           cp ov/Demo.f32 "$app/"
-          zip -qr VoiceShift-Direct-V12-unsigned.ipa Payload
+          zip -qr VoiceShift-Direct-V13-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           compression-level: 0
-          name: VoiceShift-Direct-V12
-          path: VoiceShift-Direct-V12-unsigned.ipa
+          name: VoiceShift-Direct-V13
+          path: VoiceShift-Direct-V13-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
