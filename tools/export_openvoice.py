@@ -34,9 +34,9 @@ class Convert(torch.nn.Module):
         x = F.pad(audio,(384,384),mode="reflect")
         re, im = F.conv1d(x,self.kernel,stride=256).chunk(2,1)
         spec = torch.sqrt(re*re+im*im+1e-6)
-        return self.model.ref_enc(spec.transpose(1,2).contiguous()).unsqueeze(-1)
+        return spec, self.model.ref_enc(spec.transpose(1,2).contiguous()).unsqueeze(-1)
     def forward(self,audio,style,strength):
-        src = self.profile(audio)
+        spec, src = self.profile(audio)
         tgt = style
         tgt = tgt + (1.0-strength)*(src-tgt)
         mask = torch.ones((1,1,431))
@@ -92,7 +92,7 @@ with torch.no_grad():
             super().__init__()
             self.base=base
         def forward(self,audio):
-            return self.base.profile(audio)
+            return self.base.profile(audio)[1]
     encoder=Profile(model).eval()
     traced_profile=torch.jit.trace(encoder,(audio,),check_trace=False)
     em=ct.convert(traced_profile, inputs=[ct.TensorType(name="audio",shape=audio.shape)],
