@@ -1,0 +1,38 @@
+name: Seed native compile
+on:
+  push:
+    paths:
+      - 'SeedLab/**'
+      - '.github/workflows/seed-compile.yml'
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build unsigned device app and native smoke tool
+        run: |
+          set -eu
+          brew install xcodegen
+          cd SeedLab
+          xcodegen generate
+          for name in SeedCheck SeedLab; do
+            target='generic/platform=iOS'
+            if [ "$name" = SeedCheck ]; then target='platform=macOS'; fi
+            xcodebuild -project SeedLab.xcodeproj -scheme "$name" -configuration Release -destination "$target" -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          done
+          mkdir -p package/Payload
+          cp -R build/Build/Products/Release-iphoneos/SeedLab.app package/Payload/
+          cp build/Build/Products/Release/SeedCheck package/
+          otool -L package/SeedCheck
+          otool -L package/Payload/SeedLab.app/SeedLab
+          tar czf ../seed-shell.tgz -C package .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Seed-native-test-components
+          path: seed-shell.tgz
+          retention-days: 3

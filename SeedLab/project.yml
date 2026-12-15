@@ -1,0 +1,47 @@
+name: SeedLab
+options:
+  deploymentTarget:
+    iOS: "18.2"
+    macOS: "14.0"
+packages:
+  ORT:
+    url: https://github.com/microsoft/onnxruntime-swift-package-manager.git
+    exactVersion: 1.24.2
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  SeedLab:
+    type: application
+    platform: iOS
+    sources:
+      - App.swift
+      - Reference.swift
+      - SeedEngine.swift
+    dependencies:
+      - package: ORT
+        product: onnxruntime
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.seedlabpreview
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Record a short local Seed-VC preview."
+        INFOPLIST_KEY_CFBundleDisplayName: "VoiceShift Seed"
+        TARGETED_DEVICE_FAMILY: "1"
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: "0.1"
+  SeedCheck:
+    type: tool
+    platform: macOS
+    sources:
+      - main.swift
+      - SeedEngine.swift
+    dependencies:
+      - package: ORT
+        product: onnxruntime
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.seedcheck
