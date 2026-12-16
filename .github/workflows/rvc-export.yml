@@ -31,6 +31,7 @@ jobs:
           cp LICENSE* Models/
           curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o Models/Apache.txt
           python -u export_rvc.py
+          curl -fsSL --retry 2 https://raw.githubusercontent.com/auspicious3000/contentvec/main/LICENSE -o Models/ContentVec-License.txt || curl -fsSL --retry 2 https://raw.githubusercontent.com/auspicious3000/contentvec/master/LICENSE -o Models/ContentVec-License.txt
       - uses: actions/upload-artifact@v4
         with:
           name: RVCGraphs

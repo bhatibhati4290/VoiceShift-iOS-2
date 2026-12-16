@@ -32,10 +32,18 @@ class Encoder(nn.Module):
     def __init__(self):
         super().__init__()
         self.rs=torchaudio.transforms.Resample(22050,16000)
-        self.net=HubertModel.from_pretrained("facebook/hubert-base-ls960",attn_implementation="eager")
+        import argparse
+        from torchaudio.models.wav2vec2.utils.import_fairseq import _convert_state_dict
+        path=hf_hub_download("lj1995/VoiceConversionWebUI","hubert_base.pt")
+        with torch.serialization.safe_globals([argparse.Namespace]):
+            ck=torch.load(path,map_location="cpu",weights_only=True)
+        state={k:v for k,v in ck["model"].items() if k.startswith(("feature_extractor.","layer_norm.","post_extract_proj.","encoder.layers.","encoder.layer_norm.","encoder.pos_conv."))}
+        self.net=torchaudio.models.hubert_base()
+        self.net.load_state_dict(_convert_state_dict(state),strict=True)
+        print("Loaded RVC ContentVec",path)
     def forward(self,x):
         s=self.rs(x[None])
-        f=self.net(F.pad(s,(80,80),mode="reflect"),return_dict=False)[0]
+        f=self.net.extract_features(F.pad(s,(80,80),mode="reflect"),num_layers=12)[0][-1]
         return f.flatten()
 def sine(self,f0,upp):
     freq=F.interpolate(f0[:,None],scale_factor=float(upp),mode="nearest").transpose(1,2)
@@ -112,4 +120,4 @@ for sex in ["M","F"]:
     assert count==2
 print("VOICES",voices)
 pathlib.Path("Models/Voices.txt").write_text("\n".join(voices))
-pathlib.Path("Models/Notices.txt").write_text("Voice models adapted from https://huggingface.co/"+repo+" revision "+info.sha+" (Apache 2.0). VCTK corpus, University of Edinburgh. Converted to ONNX with compressed retrieval centroids and deterministic excitation. HuBERT base LS960 by Facebook AI (Apache 2.0). RVC Project, MIT license.")
+pathlib.Path("Models/Notices.txt").write_text("Voice models adapted from https://huggingface.co/"+repo+" revision "+info.sha+" (Apache 2.0). VCTK corpus, University of Edinburgh. Converted to ONNX with compressed retrieval centroids and deterministic excitation. ContentVec 500 from lj1995/VoiceConversionWebUI hubert_base.pt (MIT). RVC Project, MIT license.")
