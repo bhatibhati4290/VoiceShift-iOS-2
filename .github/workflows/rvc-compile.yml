@@ -1,5 +1,5 @@
 name: RVC native compile
-run-name: RVC 2 speech verification on macOS 26
+run-name: RVC 3 speech verification on macOS 26
 on:
   push:
     paths:
@@ -68,18 +68,12 @@ jobs:
         with:
           name: RVCGraphs
           path: Models
-          run-id: 49840863505
+          run-id: 49858438845
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: Synthetic-input
           path: Fixtures
-      - uses: actions/download-artifact@v4
-        with:
-          name: RVCGraphs
-          path: Baseline
-          run-id: 49796658169
-          github-token: ${{ github.token }}
       - name: Run native inference and check unsigned package
         run: |
           set -eu
@@ -96,12 +90,12 @@ jobs:
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-RVC-2-unsigned.ipa Payload
-          unzip -tq VoiceShift-RVC-2-unsigned.ipa
+          zip -qr VoiceShift-RVC-3-unsigned.ipa Payload
+          unzip -tq VoiceShift-RVC-3-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-RVC-2-unsigned
-          path: VoiceShift-RVC-2-unsigned.ipa
+          name: VoiceShift-RVC-3-unsigned
+          path: VoiceShift-RVC-3-unsigned.ipa
           compression-level: 0
           retention-days: 7
           if-no-files-found: error

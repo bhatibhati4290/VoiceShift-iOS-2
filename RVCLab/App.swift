@@ -294,13 +294,13 @@ struct ContentView: View {
                     if lab.audio != nil {
                         Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("RVC 2 · ContentVec") }
+                } header: { Text("RVC 3 · Eight voices") }
                 Section("1   Target voice") {
                     Picker("Voice", selection: $lab.voice) {
                         ForEach(Lab.voices,id: \.self) { id in
-                            Text((id.hasPrefix("M") ? "Male · " : "Female · ") + id).tag(id)
+                            Text(id == "MBlend" ? "Male Blend" : (id.hasPrefix("M") ? "Male · " : "Female · ") + id).tag(id)
                         }
-                    }.pickerStyle(.inline)
+                    }.pickerStyle(.navigationLink)
                     Toggle("Match pitch automatically", isOn: $lab.automatic)
                     Stepper("Pitch trim · \(Int(lab.pitch)) semitones", value: $lab.pitch, in: -12...12)
                     Text("Retrieval strength · \(Int(lab.strength))%")
