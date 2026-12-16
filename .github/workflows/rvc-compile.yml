@@ -1,0 +1,101 @@
+name: RVC native compile
+run-name: RVC iPhone preview on macOS 26
+on:
+  push:
+    paths:
+      - 'RVCLab/**'
+      - '.github/workflows/rvc-compile.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng
+          mkdir Fixtures
+          espeak-ng -a 55 -v en-us -s 155 -w Fixtures/English.wav "When will you be back? I wanted to ask about your trip."
+          espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hindi.wav "तुम आज घर कब आ रहे हो? मुझे तुमसे बात करनी है।"
+          espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hinglish.wav "कल मेरी meeting है, उसके बाद phone करना, okay?"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Synthetic-input
+          path: Fixtures
+          retention-days: 1
+  compile:
+    needs: fixtures
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get Microsoft ONNX Runtime 1.22 for iOS and macOS
+        run: |
+          set -eu
+          cd RVCLab
+          curl --retry 3 -fsSL https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.22.0/microsoft.ml.onnxruntime.1.22.0.nupkg -o ort.zip
+          unzip -q ort.zip -d ort
+          ls -l ort/runtimes/{ios,osx-arm64}/native/
+          unzip -q ort/runtimes/ios/native/onnxruntime.xcframework.zip -d unpack
+          cp -R "$(find unpack -name onnxruntime.xcframework -type d | head -1)" .
+          mkdir headers
+          cp "$(dirname "$(find onnxruntime.xcframework ort -name onnxruntime_cxx_api.h | head -1)")/"*.h headers/
+          ls headers
+          brew install xcodegen
+      - name: Compile device app with signing disabled
+        run: |
+          set -eu
+          cd RVCLab
+          xcodegen generate
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir ../Payload
+          cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
+          cp ort/LICENSE* ../Payload/RVCLab.app/ || true
+          otool -L ../Payload/RVCLab.app/RVCLab
+      - name: Compile macOS test from the same Swift engine
+        run: |
+          set -eu
+          cd RVCLab
+          lib="$PWD/ort/runtimes/osx-arm64/native"
+          ln -s libonnxruntime.dylib "$lib/libonnxruntime.1.22.0.dylib"
+          clang++ -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
+          swiftc -O -import-objc-header Bridge.h main.swift RVCEngine.swift Reference.swift Bridge.o -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../RVCCheck
+          otool -L ../RVCCheck
+      - uses: actions/download-artifact@v4
+        with:
+          name: RVCGraphs
+          path: Models
+          run-id: 49796658169
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: Synthetic-input
+          path: Fixtures
+      - name: Run native inference and check unsigned package
+        run: |
+          set -eu
+          /usr/bin/time -l ./RVCCheck "$PWD/Models"
+          app=Payload/RVCLab.app
+          for file in Content.onnx Voices.txt Apache.txt Notices.txt $(cat Models/Voices.txt | sed "s/$/.onnx/"); do
+            test -s "Models/$file"
+            cp "Models/$file" "$app/"
+            cmp "Models/$file" "$app/$file"
+          done
+          cp "$(find Models -name 'LICENSE*' | head -1)" "$app/RVC-License.txt"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.rvclabpreview
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -d "$app/_CodeSignature"
+          lipo "$app/RVCLab" -verify_arch arm64
+          du -h "$app"/*
+          zip -qr VoiceShift-RVC-1-unsigned.ipa Payload
+          unzip -tq VoiceShift-RVC-1-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceShift-RVC-1-unsigned
+          path: VoiceShift-RVC-1-unsigned.ipa
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

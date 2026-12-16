@@ -1,0 +1,338 @@
+import SwiftUI
+import AVFoundation
+import UniformTypeIdentifiers
+import UIKit
+
+private struct ReferencePicker: UIViewControllerRepresentable {
+    let finish: (URL?) -> Void
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let finish: (URL?) -> Void
+        init(_ finish: @escaping (URL?) -> Void) { self.finish = finish }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            finish(urls.first)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // Include generic data for WAVs misclassified by third-party providers.
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.audio, .wav, .data], asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}
+
+@main struct VoiceShiftApp: App {
+    var body: some Scene { WindowGroup { ContentView() } }
+}
+
+private final class Clip {
+    let pcm: AVAudioPCMBuffer
+    let complete = DispatchSemaphore(value: 0)
+    let requested: Int
+    init?(_ rate: Double, seconds: Int) {
+        requested = seconds * 22050
+        guard rate > 0, rate <= 384000,
+              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(rate * (Double(seconds) + 0.05)))
+        else { return nil }
+        pcm = buffer
+    }
+
+    private var expected: AVAudioFramePosition?
+    private(set) var gaps = 0
+    private(set) var timed = 0
+    func tap() -> AVAudioNodeTapBlock { { [self] buffer, time in
+        guard pcm.frameLength < pcm.frameCapacity else { return }
+        if time.isSampleTimeValid {
+            if let expected, time.sampleTime != expected { gaps += 1 }
+            expected = time.sampleTime + Int64(buffer.frameLength)
+            timed += 1
+        }
+        append(buffer)
+    } }
+
+    func append(_ source: AVAudioPCMBuffer) {
+        let count = min(source.frameLength, pcm.frameCapacity - pcm.frameLength)
+        guard count > 0, let src = source.floatChannelData?[0],
+              let dst = pcm.floatChannelData?[0] else { return }
+        dst.advanced(by: Int(pcm.frameLength)).update(from: src, count: Int(count))
+        pcm.frameLength += count
+        if pcm.frameLength == pcm.frameCapacity { complete.signal() }
+    }
+
+    func hasFinished() -> Bool { complete.wait(timeout: .now()) == .success }
+
+    func window() throws -> [Float] {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
+              let converter = AVAudioConverter(from: pcm.format, to: format),
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(requested + 4000))
+        else { throw ProbeError.capture }
+        var sent = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { [self] _, flag in
+            if sent { flag.pointee = .endOfStream; return nil }
+            sent = true
+            flag.pointee = .haveData
+            return pcm
+        }
+        guard status != .error, output.frameLength >= UInt32(requested),
+              let data = output.floatChannelData?[0] else { throw ProbeError.capture }
+        return Array(UnsafeBufferPointer(start: data, count: requested))
+    }
+}
+
+private enum ProbeError: Error { case capture, invalidAudio }
+
+
+@MainActor private final class Lab: ObservableObject {
+    @Published var busy = false
+    @Published var status = "Record or import a short phrase"
+    static let voices: [String] = {
+        guard let url = Bundle.main.url(forResource: "Voices",withExtension: "txt"),
+              let text = try? String(contentsOf:url,encoding:.utf8) else { return [] }
+        return text.components(separatedBy:.newlines).filter { !$0.isEmpty }
+    }()
+    @Published var voice = Lab.voices.first ?? ""
+    @Published var pitch = 0.0
+    @Published var automatic = true
+    @Published var strength = 45.0
+    private var model: RVCEngine?
+    @Published var lift = false
+    @Published var diagnostics = ""
+    @Published var source: [Float]?
+    @Published var audio: [Float]?
+    @Published var result = ""
+    @Published var route = ""
+    private var engine = AVAudioEngine()
+    private let session = AVAudioSession.sharedInstance()
+    private var task: Task<Void,Never>?
+    private var worker: Task<[Float],Error>?
+    private var tapped = false
+    private var player: AVAudioPlayerNode?
+    private var generation = UUID()
+    private func closeAudio() {
+        player?.stop()
+        player = nil
+        if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
+        engine.stop()
+        engine = AVAudioEngine()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+
+    func clear() {
+        generation = UUID()
+        task?.cancel()
+        worker?.cancel()
+        closeAudio()
+        source = nil
+        model = nil
+        audio = nil
+        busy = false
+        result = ""
+        diagnostics = ""
+        status = "Cleared"
+    }
+    func load(_ url: URL) {
+        guard !busy else { return }
+        let id = generation
+        busy = true
+        status = "Reading phrase…"
+        task = Task {
+            defer { if id == generation { busy = false } }
+            do {
+                let values = try await Task.detached(priority: .userInitiated) {
+                    defer {
+                        let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+                        if url.resolvingSymlinksInPath().path.hasPrefix(tmp) { try? FileManager.default.removeItem(at: url) }
+                    }
+                    return try VoiceProfile.fromFile(url, phrase: true)
+                }.value
+                guard generation == id else { return }
+                source = values
+                diagnostics = "From Files · " + url.lastPathComponent
+                audio = nil
+                result = ""
+                status = "Phrase ready"
+            } catch { if id == generation { status = error.localizedDescription } }
+        }
+    }
+    func record() {
+        guard !busy else { return }
+        generation = UUID()
+        audio = nil
+        result = ""
+        let seconds = 5
+        let ticks = (seconds + 3) * 20
+        busy = true
+        status = "Checking microphone access…"
+        let id = generation
+        task = Task {
+            let allowed = await AVAudioApplication.requestRecordPermission()
+            guard id == generation else { return }
+            defer { if id == generation { closeAudio(); busy = false } }
+            guard allowed else { status = "Allow microphone access in Settings."; return }
+            do {
+                try session.setCategory(.record, mode: .default)
+                try session.setActive(true)
+                route = session.currentRoute.inputs.first?.portName ?? "Microphone"
+                let input = engine.inputNode
+                let format = input.outputFormat(forBus: 0)
+                guard format.channelCount > 0, !format.isInterleaved,
+                      let clip = Clip(format.sampleRate, seconds: seconds) else { throw ProbeError.capture }
+                input.installTap(onBus: 0, bufferSize: 1024, format: format, block: clip.tap())
+                tapped = true
+                try engine.start()
+                for tick in 0..<ticks {
+                    if tick % 20 == 0 { status = tick < seconds * 20 ? "Speak now · \(seconds - tick / 20) s" : "Finishing capture…" }
+                    try await Task.sleep(for: .milliseconds(50))
+                    guard id == generation else { return }
+                    if clip.hasFinished() { break }
+                    if tick == ticks - 1 { throw ProbeError.capture }
+                }
+                closeAudio()
+                let raw = try clip.window()
+
+                let sample = try VoiceProfile.select(raw)
+                do {
+                    source = sample
+                    let peak = raw.reduce(Float.zero) { max($0,abs($1)) }
+                    let timing = clip.timed < 2 ? "Timing unavailable" : "\(clip.gaps) timestamp breaks"
+                    diagnostics = route + String(format: " · peak %.1f dBFS · ",20*log10(max(peak,0.00001))) + timing
+                }
+                status = "Recording ready"
+            } catch { if id == generation { status = error.localizedDescription } }
+        }
+    }
+
+    func convert() {
+        guard !busy, let source, !voice.isEmpty, let dir = Bundle.main.resourceURL else { return }
+        let id = generation, boosted = lift, name = voice, mix = Float(strength/100), tune = Float(pitch), auto = automatic
+        if model == nil { model = try? RVCEngine(dir) }
+        guard let runner = model else { status = "Cannot load model"; return }
+        status = "Loading RVC"
+        busy = true
+        audio = nil
+        result = ""
+        let start = ProcessInfo.processInfo.systemUptime
+        let job = Task.detached(priority: .userInitiated) {
+            try runner.convert(source: boosted ? Levels.lift(source) : source, voice: name, strength: mix, semitones: tune, automatic: auto) { stage in
+                Task { @MainActor [weak self] in
+                    if let self, self.generation == id && self.busy { self.status = stage }
+                }
+            }
+        }
+        worker = job
+        task = Task {
+            defer { if generation == id { busy = false; worker = nil } }
+            do {
+                let output = try await job.value
+                guard id == generation else { return }
+                audio = output
+                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                result = String(format: "%@ · %.0f%% · %.2f s · %.2f× clip length",name,mix*100,elapsed,elapsed/5)
+                result += boosted ? " · Lift on" : " · Lift off"
+                result += "\n" + runner.report + "\n" + Levels.check(source, output)
+                status = "Conversion ready"
+            } catch { if id == generation { status = error.localizedDescription } }
+        }
+    }
+    func play() {
+        guard !busy, let audio else { return }
+        status = "Playing converted clip"
+        startPlayback(audio)
+    }
+    private func startPlayback(_ preview: [Float]) {
+        guard !preview.isEmpty,
+              let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(preview.count))
+        else { busy = false; status = "Playback unavailable"; return }
+        busy = true
+        let id = generation
+        do {
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
+            buffer.frameLength = UInt32(preview.count)
+            preview.withUnsafeBufferPointer {
+                buffer.floatChannelData![0].update(from: $0.baseAddress!, count: preview.count)
+            }
+            let node = AVAudioPlayerNode()
+            player = node
+            engine.attach(node)
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+            try engine.start()
+            node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.generation == id else { return }
+                    self.closeAudio()
+                    self.busy = false
+                    self.status = "Ready"
+                }
+            }
+            node.play()
+        } catch { closeAudio(); busy = false; status = "Playback unavailable" }
+    }
+}
+
+
+struct ContentView: View {
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var lab = Lab()
+    @State private var picking = false
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        if lab.busy { ProgressView() }
+                        Text(lab.status).font(.headline)
+                    }
+                    if !lab.result.isEmpty { Text(lab.result).monospacedDigit() }
+                    if lab.audio != nil {
+                        Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
+                    }
+                } header: { Text("RVC · Local preview 1") }
+                Section("1   Target voice") {
+                    Picker("Voice", selection: $lab.voice) {
+                        ForEach(Lab.voices,id: \.self) { id in
+                            Text((id.hasPrefix("M") ? "Male · " : "Female · ") + id).tag(id)
+                        }
+                    }.pickerStyle(.inline)
+                    Toggle("Match pitch automatically", isOn: $lab.automatic)
+                    Stepper("Pitch trim · \(Int(lab.pitch)) semitones", value: $lab.pitch, in: -12...12)
+                    Text("Retrieval strength · \(Int(lab.strength))%")
+                    Slider(value: $lab.strength,in: 0...100,step: 5)
+                    Text("Higher values borrow more speech features from the target. At 0% the voice model still converts your phrase.").font(.footnote)
+                }.disabled(lab.busy)
+                Section("2   Your phrase") {
+                    Button(lab.source == nil ? "Record 5 seconds" : "Replace 5-second take", systemImage: "waveform") { lab.record() }
+                    Button("Import phrase · first 5 seconds", systemImage: "folder") { picking = true }
+                    if lab.source != nil { Text(lab.diagnostics).font(.footnote) }
+                    Toggle("Lift quiet syllables", isOn: $lab.lift)
+                    Text("Convert again to apply changes. Lift raises softer sections by up to 6 dB before conversion.").font(.footnote)
+                }.disabled(lab.busy)
+                Section("3   Convert") {
+                    Text("Compare voices on one take. The app reuses speech features until you change the input or clear it.").font(.footnote)
+                    Button("Convert on iPhone", systemImage: "wand.and.stars") { lab.convert() }
+                        .disabled(lab.voice.isEmpty || lab.source == nil)
+                }.disabled(lab.busy)
+                Section {
+                    Button("Stop and clear all audio", role: .destructive) { lab.clear() }
+                } footer: {
+                    Text("Only converted speech plays. No uploads or saved profiles. Leaving the app clears audio and cached speech features. Voices adapted from Nekochu VCTK models. An active model operation can take a moment to stop.")
+                }
+            }.navigationTitle("VoiceShift RVC")
+        }
+        .fullScreenCover(isPresented: $picking) {
+            ReferencePicker { url in
+                picking = false
+                if let url { lab.load(url) }
+            }
+        }
+        .onChange(of: phase) { _, next in if next == .background { lab.clear() } }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in lab.clear() }
+    }
+}

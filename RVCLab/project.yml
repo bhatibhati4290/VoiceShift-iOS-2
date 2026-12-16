@@ -1,0 +1,39 @@
+name: RVCLab
+options:
+  deploymentTarget:
+    iOS: "18.2"
+    macOS: "14.0"
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  RVCLab:
+    type: application
+    platform: iOS
+    sources:
+      - App.swift
+      - Reference.swift
+      - RVCEngine.swift
+      - Bridge.cpp
+      - Bridge.h
+    dependencies:
+      - framework: onnxruntime.xcframework
+        embed: false
+      - sdk: CoreML.framework
+      - sdk: Accelerate.framework
+    settings:
+      base:
+        SWIFT_OBJC_BRIDGING_HEADER: Bridge.h
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/headers"
+        OTHER_LDFLAGS: "$(inherited) -lc++"
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.rvclabpreview
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Record a short local RVC-VC preview."
+        INFOPLIST_KEY_CFBundleDisplayName: "VoiceShift RVC"
+        TARGETED_DEVICE_FAMILY: "1"
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: "0.1"
