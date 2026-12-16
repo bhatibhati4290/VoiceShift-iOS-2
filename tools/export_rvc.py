@@ -34,7 +34,7 @@ class Encoder(nn.Module):
         self.rs=torchaudio.transforms.Resample(22050,16000)
         import argparse
         from torchaudio.models.wav2vec2.utils.import_fairseq import _convert_state_dict
-        path=hf_hub_download("lj1995/VoiceConversionWebUI","hubert_base.pt")
+        path=hf_hub_download("lj1995/VoiceConversionWebUI","hubert_base.pt",revision="e6d0c1a17da07c33557852f9dfa2bd44cc75737d")
         # Ignore training vocabulary metadata without importing fairseq or running its code.
         dictionary=type("Dictionary",(),{"__module__":"fairseq.data.dictionary"})
         with torch.serialization.safe_globals([argparse.Namespace,dictionary]):
@@ -98,12 +98,12 @@ gc.collect()
 voices=[]
 for sex in ["M","F"]:
     count=0
-    for folder in sorted(set("/".join(f.split("/")[:2]) for f in files if f.startswith(sex+"/p") and f.endswith(".pth"))):
+    for folder in (["M/p226","M/p274","M/p311","M/ALL_M-harvest CKPT"] if sex=="M" else ["F/p231","F/p238","F/p249","F/p262"]):
         paths=[f for f in files if f.startswith(folder+"/")]
         weights=[f for f in paths if f.endswith(".pth")]
         indexes=[f for f in paths if f.endswith(".index") and "added" in f and "v2" in f]
         if not indexes: continue
-        name=sex+folder.split("/")[1]
+        name="MBlend" if "ALL_M" in folder else sex+folder.split("/")[1]
         print("Testing",name,weights,indexes)
         index=faiss.read_index(fetch(indexes[0]))
         assert index.d==768
@@ -118,8 +118,8 @@ for sex in ["M","F"]:
         del voice,index
         gc.collect()
         count+=1
-        if count==2: break
-    assert count==2
+        if count==4: break
+    assert count==4
 print("VOICES",voices)
 pathlib.Path("Models/Voices.txt").write_text("\n".join(voices))
 pathlib.Path("Models/Notices.txt").write_text("Voice models adapted from https://huggingface.co/"+repo+" revision "+info.sha+" (Apache 2.0). VCTK corpus, University of Edinburgh. Converted to ONNX with compressed retrieval centroids and deterministic excitation. ContentVec 500 from lj1995/VoiceConversionWebUI hubert_base.pt (MIT). RVC Project, MIT license.")
