@@ -35,7 +35,9 @@ class Encoder(nn.Module):
         import argparse
         from torchaudio.models.wav2vec2.utils.import_fairseq import _convert_state_dict
         path=hf_hub_download("lj1995/VoiceConversionWebUI","hubert_base.pt")
-        with torch.serialization.safe_globals([argparse.Namespace]):
+        # Ignore training vocabulary metadata without importing fairseq or running its code.
+        dictionary=type("Dictionary",(),{"__module__":"fairseq.data.dictionary"})
+        with torch.serialization.safe_globals([argparse.Namespace,dictionary]):
             ck=torch.load(path,map_location="cpu",weights_only=True)
         state={k:v for k,v in ck["model"].items() if k.startswith(("feature_extractor.","layer_norm.","post_extract_proj.","encoder.layers.","encoder.layer_norm.","encoder.pos_conv."))}
         self.net=torchaudio.models.hubert_base()
