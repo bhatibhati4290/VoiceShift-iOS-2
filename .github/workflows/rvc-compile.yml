@@ -1,5 +1,5 @@
 name: RVC native compile
-run-name: RVC iPhone preview on macOS 26
+run-name: RVC 2 ContentVec preview on macOS 26
 on:
   push:
     paths:
@@ -68,18 +68,24 @@ jobs:
         with:
           name: RVCGraphs
           path: Models
-          run-id: 49796658169
+          run-id: 49840863505
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: Synthetic-input
           path: Fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: RVCGraphs
+          path: Baseline
+          run-id: 49796658169
+          github-token: ${{ github.token }}
       - name: Run native inference and check unsigned package
         run: |
           set -eu
           /usr/bin/time -l ./RVCCheck "$PWD/Models"
           app=Payload/RVCLab.app
-          for file in Content.onnx Voices.txt Apache.txt Notices.txt $(cat Models/Voices.txt | sed "s/$/.onnx/"); do
+          for file in Content.onnx Voices.txt ContentVec-License.txt Apache.txt Notices.txt $(cat Models/Voices.txt | sed "s/$/.onnx/"); do
             test -s "Models/$file"
             cp "Models/$file" "$app/"
             cmp "Models/$file" "$app/$file"
@@ -90,12 +96,53 @@ jobs:
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-RVC-1-unsigned.ipa Payload
-          unzip -tq VoiceShift-RVC-1-unsigned.ipa
+          zip -qr VoiceShift-RVC-2-unsigned.ipa Payload
+          unzip -tq VoiceShift-RVC-2-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-RVC-1-unsigned
-          path: VoiceShift-RVC-1-unsigned.ipa
+          name: VoiceShift-RVC-2-unsigned
+          path: VoiceShift-RVC-2-unsigned.ipa
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Check-synthetic-speech
+          path: Check
+          retention-days: 1
+  intelligibility:
+    needs: compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '180'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Check-synthetic-speech
+          path: Check
+      - run: |
+          pip install faster-whisper==1.1.1 scipy 'huggingface-hub>=0.30,<1'
+          python -u - <<'PY'
+          from faster_whisper import WhisperModel
+          from pathlib import Path
+          from scipy.signal import resample_poly
+          import numpy as np, re, difflib
+          model=WhisperModel("small",device="cpu",compute_type="int8",cpu_threads=3)
+          def words(s): return re.findall("[a-z]+",s.lower())
+          expected=words("When will you be back I wanted to ask about your trip")
+          for path in sorted(Path("Check").glob("*.f32")):
+              x=resample_poly(np.fromfile(path,dtype="<f4"),320,441)
+              language="en" if path.stem.startswith("English") else "hi"
+              segments,_=model.transcribe(x,language=language,beam_size=3,temperature=0,condition_on_previous_text=False)
+              line=" ".join(s.text for s in segments)
+              print("TRANSCRIPT",path.stem,line,flush=True)
+              if language=="en":
+                  matches=sum(b.size for b in difflib.SequenceMatcher(None,expected,words(line)).get_matching_blocks())
+                  print("SCORE",path.stem,matches,"of",len(expected),flush=True)
+          PY

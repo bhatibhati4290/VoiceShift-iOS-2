@@ -294,7 +294,7 @@ struct ContentView: View {
                     if lab.audio != nil {
                         Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("RVC · Local preview 1") }
+                } header: { Text("RVC 2 · ContentVec") }
                 Section("1   Target voice") {
                     Picker("Voice", selection: $lab.voice) {
                         ForEach(Lab.voices,id: \.self) { id in
