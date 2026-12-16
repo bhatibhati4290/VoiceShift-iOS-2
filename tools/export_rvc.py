@@ -9,7 +9,7 @@ torch.manual_seed(123)
 torch.set_grad_enabled(False)
 torch.set_num_threads(2)
 repo="Nekochu/RVC-VCTK_Voice-sample"
-info=HfApi().model_info(repo)
+info=HfApi().model_info(repo,revision="005c2f948ee9dafd7e3aa7f261b4c3a24beebeef")
 files=[x.rfilename for x in info.siblings]
 print("VCTK",info.sha,[x for x in files if x.endswith((".pth",".index"))])
 def fetch(path): return hf_hub_download(repo,path,revision=info.sha)
@@ -56,7 +56,8 @@ class Synth(nn.Module):
         miss=self.net.load_state_dict(ck["weight"],strict=False)
         assert not miss.missing_keys,miss.missing_keys
         self.net.eval()
-        self.net.remove_weight_norm()
+        self.net.dec.remove_weight_norm()
+        self.net.flow.remove_weight_norm()
         self.register_buffer("bank",centers)
         self.register_buffer("random",torch.randn(1,config[2],500)*0.55)
         s=self.net.dec.m_source.l_sin_gen
