@@ -1,5 +1,5 @@
 name: RVC native compile
-run-name: RVC 2 ContentVec preview on macOS 26
+run-name: RVC 2 speech verification on macOS 26
 on:
   push:
     paths:
