@@ -38,7 +38,18 @@ final class RVCEngine {
     private var selected = ""
     private var last = [Float]()
     private var features = [Float]()
-    private var contour = [Float]()
+    private var neuralPitch: Net?
+    private var tracks = [Bool:[Float]]()
+    func detect(_ x: [Float], neural: Bool) throws -> [Float] {
+        if !neural { return Self.pitch(x) }
+        if neuralPitch == nil { neuralPitch = try session("Pitch") }
+        guard let neuralPitch else { throw RVCError.invalid("RMVPE unavailable. Select YIN.") }
+        let f = try run(neuralPitch,x)
+        guard f.count == 500, f.allSatisfy({ (0...2200).contains($0) }) else {
+            throw RVCError.invalid("Invalid RMVPE pitch. Select YIN.")
+        }
+        return f
+    }
     private(set) var report = ""
     // YIN cumulative mean normalized difference at 11025 Hz, 10 ms hop.
     static func pitch(_ x: [Float]) -> [Float] {
@@ -119,21 +130,30 @@ final class RVCEngine {
         return output
     }
 
-    func convert(source: [Float], voice: String, strength: Float, semitones: Float, automatic: Bool, expressive: Bool = true, progress: (String) -> Void) throws -> [Float] {
+    func convert(source: [Float], voice: String, strength: Float, semitones: Float, automatic: Bool, expressive: Bool = true, neural: Bool = true, progress: (String) -> Void) throws -> [Float] {
         guard source.count == 110250, source.allSatisfy({ $0.isFinite }), (0...1).contains(strength) else { throw RVCError.invalid("Invalid phrase") }
         let clock = ProcessInfo.processInfo
         let start = clock.systemUptime
         let cached = source == last
         if !cached {
-            progress("Analyzing words and pitch")
+            progress("Analyzing speech")
             if encoder == nil { encoder = try session("Content") }
             guard let encoder else { throw RVCError.invalid("Missing speech encoder") }
             let encoded = try run(encoder,source)
             guard encoded.count == 192000 else { throw RVCError.invalid("Unexpected speech features") }
             features = encoded
-            contour = Self.pitch(source)
+            tracks.removeAll()
             last = source
         }
+        let pitchStart = clock.systemUptime
+        let label = neural ? "RMVPE" : "YIN"
+        let reused = tracks[neural] != nil
+        if !reused {
+            progress("Measuring pitch · " + label)
+            tracks[neural] = try detect(source,neural:neural)
+        }
+        guard let contour = tracks[neural] else { throw RVCError.invalid("Pitch unavailable") }
+        let pitchTime = clock.systemUptime-pitchStart
         let voiced = contour.filter { $0 > 0 }.sorted()
         guard voiced.count >= 10 else { throw RVCError.invalid("Pitch unclear. Try a normal speaking voice closer to the microphone.") }
         let median = voiced[voiced.count/2]
@@ -157,7 +177,9 @@ final class RVCEngine {
         let peak = y.reduce(Float.zero) { max($0,abs($1)) }
         guard y.count == 110250, y != source, peak > 0.0001 else { throw RVCError.invalid("Invalid conversion. No audio played.") }
         let gain = min(8,0.86/peak)
-        report = (cached ? "Cached" : "Fresh") + String(format:" · %.0f Hz · %+.1f st\nAnalysis %.2f s · Voice %.2f s",median,shift,analyzed-start,clock.systemUptime-analyzed)
+        let pitchInfo = reused ? "cached" : String(format:"%.3f s",pitchTime)
+        let analysis = cached ? "cached" : String(format:"%.2f s",pitchStart-start)
+        report = label + " · Pitch " + pitchInfo + String(format:" · %.0f Hz · %+.1f st\nSpeech %@ · Voice %.2f s",median,shift,analysis,clock.systemUptime-analyzed)
         return y.map { $0*gain }
     }
 }

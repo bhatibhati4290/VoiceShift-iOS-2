@@ -1,5 +1,5 @@
 name: RVC native compile
-run-name: RVC 4 expression comparison on macOS 26
+run-name: RVC 5 RMVPE comparison on macOS 26
 on:
   push:
     paths:
@@ -10,6 +10,10 @@ permissions:
   actions: read
 jobs:
   fixtures:
+    env:
+      OMP_NUM_THREADS: "2"
+      HF_HUB_DISABLE_XET: "1"
+      HF_HUB_DOWNLOAD_TIMEOUT: "180"
     runs-on: ubuntu-latest
     steps:
       - run: |
@@ -19,11 +23,28 @@ jobs:
           espeak-ng -a 55 -v en-us -s 155 -w Fixtures/English.wav "When will you be back? I wanted to ask about your trip."
           espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hindi.wav "तुम आज घर कब आ रहे हो? मुझे तुमसे बात करनी है।"
           espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hinglish.wav "कल मेरी meeting है, उसके बाद phone करना, okay?"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: Synthetic-input
+          persist-credentials: false
+          path: src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==1.26.4 scipy librosa==0.10.2.post1 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0
+          git init rvc
+          git -C rvc fetch --depth 1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 9f2f0559e6932c10c48642d404e7d2e771d9db43
+          git -C rvc checkout --detach FETCH_HEAD
+          cp src/tools/export_pitch.py rvc/
+          cd rvc
+          sed -i '/^from infer.lib import jit$/d' infer/lib/rmvpe.py
+          python -u export_pitch.py
+          cp Pitch.onnx Pitch-Notice.txt ../Fixtures/
+      - uses: actions/cache/save@v4
+        with:
           path: Fixtures
-          retention-days: 1
+          key: rvc5-inputs-${{ github.run_id }}-${{ github.run_attempt }}
   compile:
     needs: fixtures
     runs-on: macos-26
@@ -50,7 +71,7 @@ jobs:
           set -eu
           cd RVCLab
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.rvc4preview CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.rvc5preview CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -70,41 +91,58 @@ jobs:
           path: Models
           run-id: 49858438845
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/cache/restore@v4
         with:
-          name: Synthetic-input
           path: Fixtures
+          key: rvc5-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - run: cp Fixtures/Pitch* Models/
       - name: Run native inference and check unsigned package
         run: |
           set -eu
           /usr/bin/time -l ./RVCCheck "$PWD/Models"
           app=Payload/RVCLab.app
-          for file in Content.onnx Voices.txt ContentVec-License.txt Apache.txt Notices.txt $(cat Models/Voices.txt | sed "s/$/.onnx/"); do
+          for file in Pitch.onnx Pitch-Notice.txt Content.onnx Voices.txt ContentVec-License.txt Apache.txt Notices.txt $(cat Models/Voices.txt | sed "s/$/.onnx/"); do
             test -s "Models/$file"
             cp "Models/$file" "$app/"
             cmp "Models/$file" "$app/$file"
           done
           cp "$(find Models -name 'LICENSE*' | head -1)" "$app/RVC-License.txt"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.rvc4preview
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.rvc5preview
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-RVC-4-unsigned.ipa Payload
-          unzip -tq VoiceShift-RVC-4-unsigned.ipa
-      - uses: actions/upload-artifact@v4
+          zip -qr VoiceShift-RVC-5-unsigned.ipa Payload
+          unzip -tq VoiceShift-RVC-5-unsigned.ipa
+      - run: mkdir Package && cp VoiceShift-RVC-5-unsigned.ipa Package/
+      - uses: actions/cache/save@v4
         with:
-          name: VoiceShift-RVC-4-unsigned
-          path: VoiceShift-RVC-4-unsigned.ipa
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
+          path: Package
+          key: rvc5-ipa-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/cache/save@v4
         with:
-          name: Check-synthetic-speech
           path: Check
-          retention-days: 1
+          key: rvc5-samples-${{ github.run_id }}-${{ github.run_attempt }}
+  draft:
+    needs: compile
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: Package
+          key: rvc5-ipa-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Store unsigned IPA as unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          sha256sum Package/*.ipa
+          gh release create "rvc5-preview-$GITHUB_RUN_ID" Package/VoiceShift-RVC-5-unsigned.ipa --draft --target "$GITHUB_SHA" --title "VoiceShift RVC 5 · RMVPE vs YIN" --notes "Unsigned iPhone preview. Local five-second conversion only."
   intelligibility:
     needs: compile
     runs-on: ubuntu-latest
@@ -116,10 +154,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - uses: actions/download-artifact@v4
+      - uses: actions/cache/restore@v4
         with:
-          name: Check-synthetic-speech
           path: Check
+          key: rvc5-samples-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
       - run: |
           pip install faster-whisper==1.1.1 scipy 'huggingface-hub>=0.30,<1'
           python -u - <<'PY'
