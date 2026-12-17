@@ -1,5 +1,5 @@
 name: RVC native compile
-run-name: RVC 3 speech verification on macOS 26
+run-name: RVC 4 speech verification on macOS 26
 on:
   push:
     paths:
@@ -50,7 +50,7 @@ jobs:
           set -eu
           cd RVCLab
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.rvc4preview CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -85,17 +85,17 @@ jobs:
             cmp "Models/$file" "$app/$file"
           done
           cp "$(find Models -name 'LICENSE*' | head -1)" "$app/RVC-License.txt"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.rvclabpreview
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.rvc4preview
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-RVC-3-unsigned.ipa Payload
-          unzip -tq VoiceShift-RVC-3-unsigned.ipa
+          zip -qr VoiceShift-RVC-4-unsigned.ipa Payload
+          unzip -tq VoiceShift-RVC-4-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-RVC-3-unsigned
-          path: VoiceShift-RVC-3-unsigned.ipa
+          name: VoiceShift-RVC-4-unsigned
+          path: VoiceShift-RVC-4-unsigned.ipa
           compression-level: 0
           retention-days: 7
           if-no-files-found: error

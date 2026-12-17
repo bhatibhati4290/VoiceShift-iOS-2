@@ -97,6 +97,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     }()
     @Published var voice = Lab.voices.first ?? ""
     @Published var pitch = 0.0
+    @Published var expressive = true
     @Published var automatic = true
     @Published var strength = 45.0
     private var model: RVCEngine?
@@ -210,7 +211,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
 
     func convert() {
         guard !busy, let source, !voice.isEmpty, let dir = Bundle.main.resourceURL else { return }
-        let id = generation, boosted = lift, name = voice, mix = Float(strength/100), tune = Float(pitch), auto = automatic
+        let id = generation, boosted = lift, name = voice, mix = Float(strength/100), tune = Float(pitch), auto = automatic, expression = expressive
         if model == nil { model = try? RVCEngine(dir) }
         guard let runner = model else { status = "Cannot load model"; return }
         status = "Loading RVC"
@@ -219,7 +220,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         result = ""
         let start = ProcessInfo.processInfo.systemUptime
         let job = Task.detached(priority: .userInitiated) {
-            try runner.convert(source: boosted ? Levels.lift(source) : source, voice: name, strength: mix, semitones: tune, automatic: auto) { stage in
+            try runner.convert(source: boosted ? Levels.lift(source) : source, voice: name, strength: mix, semitones: tune, automatic: auto, expressive: expression) { stage in
                 Task { @MainActor [weak self] in
                     if let self, self.generation == id && self.busy { self.status = stage }
                 }
@@ -234,6 +235,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 audio = output
                 let elapsed = ProcessInfo.processInfo.systemUptime - start
                 result = String(format: "%@ · %.0f%% · %.2f s · %.2f× clip length",name,mix*100,elapsed,elapsed/5)
+                result += expression ? " · Expressive" : " · RVC 3"
                 result += boosted ? " · Lift on" : " · Lift off"
                 result += "\n" + runner.report + "\n" + Levels.check(source, output)
                 status = "Conversion ready"
@@ -294,13 +296,15 @@ struct ContentView: View {
                     if lab.audio != nil {
                         Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("RVC 3 · Eight voices") }
+                } header: { Text("RVC 4 · Eight voices") }
                 Section("1   Target voice") {
                     Picker("Voice", selection: $lab.voice) {
                         ForEach(Lab.voices,id: \.self) { id in
                             Text(id == "MBlend" ? "Male Blend" : (id.hasPrefix("M") ? "Male · " : "Female · ") + id).tag(id)
                         }
                     }.pickerStyle(.navigationLink)
+                    Toggle("Preserve expression", isOn: $lab.expressive)
+                    Text("Turn off and convert the same take again to compare with RVC 3.").font(.footnote)
                     Toggle("Match pitch automatically", isOn: $lab.automatic)
                     Stepper("Pitch trim · \(Int(lab.pitch)) semitones", value: $lab.pitch, in: -12...12)
                     Text("Retrieval strength · \(Int(lab.strength))%")
