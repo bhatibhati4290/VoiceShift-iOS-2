@@ -1,5 +1,5 @@
 name: RVC native compile
-run-name: RVC 5 detector comparison 2 on macOS 26
+run-name: RVC 5 detector comparison 3 on macOS 26
 on:
   push:
     paths:
