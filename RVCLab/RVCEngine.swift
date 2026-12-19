@@ -45,7 +45,7 @@ final class RVCEngine {
         if neuralPitch == nil { neuralPitch = try session("Pitch") }
         guard let neuralPitch else { throw RVCError.invalid("RMVPE unavailable. Select YIN.") }
         let f = try run(neuralPitch,x)
-        guard f.count == 500, f.allSatisfy({ (0...2200).contains($0) }) else {
+        guard f.count == 100, f.allSatisfy({ (0...2200).contains($0) }) else {
             throw RVCError.invalid("Invalid RMVPE pitch. Select YIN.")
         }
         return f
@@ -54,9 +54,9 @@ final class RVCEngine {
     // YIN cumulative mean normalized difference at 11025 Hz, 10 ms hop.
     static func pitch(_ x: [Float]) -> [Float] {
         let down = stride(from: 0, to: x.count-1, by: 2).map { (x[$0]+x[$0+1])*0.5 }
-        var result = [Float](repeating:0,count:500)
+        var result = [Float](repeating:0,count:100)
         var d = [Float](repeating:1,count:187)
-        for frame in 0..<500 {
+        for frame in 0..<100 {
             let base = max(0,min(down.count-512,frame*11025/100-256))
             var power: Float = 0
             for i in 0..<320 { power += down[base+i]*down[base+i] }
@@ -78,7 +78,7 @@ final class RVCEngine {
             result[frame] = 11025/(Float(lag)+max(-0.5,min(0.5,refine)))
         }
         let raw = result
-        for i in 1..<499 { result[i] = raw[(i-1)...(i+1)].sorted()[1] }
+        for i in 1..<99 { result[i] = raw[(i-1)...(i+1)].sorted()[1] }
         return result
     }
 
@@ -130,38 +130,26 @@ final class RVCEngine {
         return output
     }
 
-    // Broad-band tone matching uses only statistics from the reference.
-    static func bands(_ x: [Float]) -> [[Float]] {
-        var low: Float = 0, mid: Float = 0
-        var parts = [[Float]](repeating:[],count:3)
-        for v in x {
-            low += 0.10*(v-low)
-            mid += 0.49*(v-mid)
-            parts[0].append(low)
-            parts[1].append(mid-low)
-            parts[2].append(v-mid)
+    private var trained: Net?
+    func install(_ url: URL) throws {
+        let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+        guard url.pathExtension.lowercased()=="onnx", (1000000...250000000).contains(size) else {
+            throw RVCError.invalid("Choose a VoiceShift 7 ONNX model exported from your own RVC checkpoint.")
         }
-        return parts
+        let candidate = try Net(url.path)
+        let probe = [Float](repeating:0,count:38400) + [Float](repeating:150,count:100) + [Float(0.45)]
+        let test = try run(candidate,probe)
+        guard test.count == 22050 else { throw RVCError.invalid("Incompatible voice model.") }
+        trained = candidate
+        decoder = nil
+        selected = ""
     }
-    static func color(_ y: [Float], reference: [Float]) -> [Float] {
-        func levels(_ b: [[Float]]) -> [Float] {
-            let powers = b.map { channel in channel.reduce(Float.zero) { $0+$1*$1 } }
-            let total = max(Float(1e-8),powers.reduce(0,+))
-            return powers.map { sqrt($0/total) }
-        }
-        let parts = bands(y)
-        let a = levels(parts), b = levels(bands(reference))
-        var out = [Float](repeating:0,count:y.count)
-        for k in 0..<3 {
-            let gain = min(Float(1.35),max(Float(0.74),pow((b[k]+0.01)/(a[k]+0.01),0.6)))
-            for i in y.indices { out[i] += parts[k][i]*gain }
-        }
-        return out
-    }
-    func convert(source: [Float], voice: String, strength: Float, semitones: Float, automatic: Bool, expressive: Bool = true, neural: Bool = true, reference: [Float]? = nil, progress: (String) -> Void) throws -> [Float] {
-        let n = 110250
-        guard [n,3*n].contains(source.count), source.allSatisfy({$0.isFinite}), (0...1).contains(strength) else { throw RVCError.invalid("Invalid phrase") }
-        let offsets = source.count == n ? [0] : [0,73647,146853,220500]
+
+    func convert(source: [Float], voice: String, strength: Float, semitones: Float, automatic: Bool, expressive: Bool = true, neural: Bool = true, targetHz: Float = 155, progress: (String) -> Void) throws -> [Float] {
+        let n = 22050
+        guard [110250,330750].contains(source.count),source.allSatisfy({$0.isFinite}),(0...1).contains(strength) else { throw RVCError.invalid("Invalid phrase") }
+        var offsets = Array(stride(from:0,through:source.count-n,by:17640))
+        if offsets.last != source.count-n { offsets.append(source.count-n) }
         let clock = ProcessInfo.processInfo
         let start = clock.systemUptime
         let cached = last == source
@@ -172,7 +160,7 @@ final class RVCEngine {
             for pos in offsets {
                 progress("Analyzing speech")
                 let h = try run(encoder,Array(source[pos..<(pos+n)]))
-                guard h.count == 192000 else { throw RVCError.invalid("Invalid features") }
+                guard h.count == 38400 else { throw RVCError.invalid("Invalid features") }
                 next += h
             }
             features = next
@@ -192,21 +180,14 @@ final class RVCEngine {
         guard voiced.count >= 10 else { throw RVCError.invalid("Pitch unclear. Try a clearer recording.") }
         let median = voiced[voiced.count/2]
         var target: Float = voice.hasPrefix("M") ? 125 : 205
-        if voice == "MEmber" { target = 110 }
-        if voice == "FVelvet" { target = 188 }
-        if let reference {
-            guard reference.count == n else { throw ProfileFailure.invalid }
-            let r = try detect(reference,neural:neural).filter { $0>65 && $0<400 }.sorted()
-            guard r.count > 40 else { throw ProfileFailure.weak }
-            target = r[r.count/2]
-        }
+        if voice == "Trained" { target = max(80,min(300,targetHz)) }
         let offset: Float = automatic ? max(-12,min(12,12*log2(target/median))) : 0
         let shift = max(-16,min(16,offset+semitones))
         let scale = pow(Float(2),shift/12)
         let analyzed = clock.systemUptime
         if selected != voice || decoder == nil {
             decoder = nil
-            decoder = try session(voice)
+            if voice == "Trained" { decoder = trained } else { decoder = try session(voice) }
             selected = voice
         }
         guard let decoder else { throw RVCError.invalid("Voice unavailable") }
@@ -215,9 +196,9 @@ final class RVCEngine {
         for (j,pos) in offsets.enumerated() {
             try Task.checkCancellation()
             progress("Converting " + label + " · \(j+1)/\(offsets.count)")
-            let f = Array(contour[(j*500)..<((j+1)*500)])
+            let f = Array(contour[(j*100)..<((j+1)*100)])
             let curve = expressive ? Self.accents(f,median:median) : f
-            let h = Array(features[(j*192000)..<((j+1)*192000)])
+            let h = Array(features[(j*38400)..<((j+1)*38400)])
             let src = Array(source[pos..<(pos+n)])
             var block = [Float](repeating:0,count:n)
             if src.contains(where: { abs($0)>0.0001 }) {
@@ -228,7 +209,7 @@ final class RVCEngine {
             if j == 0 { y.replaceSubrange(0..<n,with:block) }
             else {
                 var best = Float.infinity, join = (pos+end)/2
-                for c in stride(from:pos+6615,to:end-6615,by:441) {
+                for c in stride(from:pos+882,to:end-882,by:441) {
                     var power: Float = 0
                     for k in (c-441)..<(c+441) { power += abs(y[k])+abs(block[k-pos]) }
                     if power < best { best = power; join = c }
@@ -243,11 +224,11 @@ final class RVCEngine {
         }
         guard y != source else { throw RVCError.invalid("Unconverted audio blocked") }
         if expressive { y = Self.dynamics(source,y) }
-        if let reference { y = Self.color(y,reference:reference) }
+
         let peak = y.reduce(Float.zero) { max($0,abs($1)) }
         guard peak > 0.0001, y.allSatisfy({$0.isFinite}) else { throw RVCError.invalid("Invalid conversion") }
         let gain = min(8,0.86/peak)
-        let info = reused && reference == nil ? "cached" : String(format:"%.3f s",analyzed-pitchStart)
+        let info = reused ? "cached" : String(format:"%.3f s",analyzed-pitchStart)
         let analysis = cached ? "cached" : String(format:"%.2f s",pitchStart-start)
         report = label + " · Pitch " + info + String(format:" · %.0f Hz · %+.1f st\nSpeech %@ · Voice %.2f s",median,shift,analysis,clock.systemUptime-analyzed)
         return y.map { $0*gain }

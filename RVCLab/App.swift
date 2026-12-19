@@ -96,9 +96,8 @@ private enum ProbeError: Error { case capture, invalidAudio }
         return text.components(separatedBy:.newlines).filter { !$0.isEmpty }
     }()
     @Published var duration = 15
-    @Published var reference: [Float]?
-    @Published var referenceName = ""
-    @Published var custom = false
+    @Published var trainedName = ""
+    @Published var targetHz = 155.0
     @Published var voice = Lab.voices.first ?? ""
     @Published var pitch = 0.0
     @Published var expressive = true
@@ -136,7 +135,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         task?.cancel()
         worker?.cancel()
         closeAudio()
-        reference = nil; referenceName = ""; custom = false
+        trainedName = ""; voice = Lab.voices.first ?? ""
         source = nil
         model = nil
         audio = nil; alternate = nil
@@ -150,10 +149,30 @@ private enum ProbeError: Error { case capture, invalidAudio }
         let id = generation
         busy = true
         let length = duration
-        status = target ? "Reading reference…" : "Reading phrase…"
+        status = target ? "Checking trained voice…" : "Reading phrase…"
         task = Task {
             defer { if id == generation { busy = false } }
             do {
+                if target {
+                    guard let dir = Bundle.main.resourceURL else { throw ProfileFailure.invalid }
+                    let runner = try RVCEngine(dir)
+                    try await Task.detached(priority:.userInitiated) {
+                        let access = url.startAccessingSecurityScopedResource()
+                        defer {
+                            if access { url.stopAccessingSecurityScopedResource() }
+                            let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+                            if url.resolvingSymlinksInPath().path.hasPrefix(tmp) { try? FileManager.default.removeItem(at:url) }
+                        }
+                        try runner.install(url)
+                    }.value
+                    guard generation == id else { return }
+                    model = runner
+                    trainedName = url.deletingPathExtension().lastPathComponent
+                    voice = "Trained"
+                    audio = nil; alternate = nil; result = ""
+                    status = "Trained voice ready"
+                    return
+                }
                 let values = try await Task.detached(priority: .userInitiated) {
                     defer {
                         let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
@@ -162,15 +181,6 @@ private enum ProbeError: Error { case capture, invalidAudio }
                     return try VoiceProfile.fromFile(url, phrase: !target, seconds: length)
                 }.value
                 guard generation == id else { return }
-                if target {
-                    reference = values
-                    referenceName = url.lastPathComponent
-                    custom = true
-                    automatic = true
-                    audio = nil; alternate = nil; result = ""
-                    status = "Custom tone ready"
-                    return
-                }
                 source = values
                 diagnostics = "From Files · " + url.lastPathComponent
                 audio = nil; alternate = nil
@@ -230,7 +240,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     func convert() {
         guard !busy, let source, !voice.isEmpty, let dir = Bundle.main.resourceURL else { return }
         let id = generation, boosted = lift, name = voice, mix = Float(strength/100), tune = Float(pitch), auto = automatic, expression = expressive, mode = detector
-        let profile = custom ? reference : nil
+        let targetPitch = Float(targetHz)
         if model == nil { model = try? RVCEngine(dir) }
         guard let runner = model else { status = "Cannot load model"; return }
         status = mode == "Both" ? "Converting RMVPE and YIN…" : "Converting with " + mode
@@ -242,7 +252,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
             let input = boosted ? Levels.lift(source) : source
             func render(_ neural: Bool) throws -> [Float] {
                 try Task.checkCancellation()
-                return try runner.convert(source: input, voice: name, strength: mix, semitones: tune, automatic: auto, expressive: expression, neural: neural, reference: profile) { _ in }
+                return try runner.convert(source: input, voice: name, strength: mix, semitones: tune, automatic: auto, expressive: expression, neural: neural, targetHz: targetPitch) { _ in }
             }
             let first = try render(mode != "YIN")
             let info = runner.report
@@ -260,7 +270,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 rendered = mode == "YIN" ? "YIN" : "RMVPE"
                 let elapsed = ProcessInfo.processInfo.systemUptime - start
                 result = String(format: "%@ · %.0f%% · %.2f s · %.2f× clip length",name,mix*100,elapsed,elapsed/(Double(source.count)/22050))
-                if profile != nil { result += " · Custom tone" }
+                if name == "Trained" { result += " · " + trainedName }
                 result += expression ? " · Expressive" : " · Expression off"
                 result += boosted ? " · Lift on" : " · Lift off"
                 result += "\n" + timing + "\n" + Levels.check(source, output)
@@ -326,15 +336,18 @@ struct ContentView: View {
                     if lab.alternate != nil {
                         Button("Play YIN", systemImage: "play.fill") { lab.play(other: true) }.disabled(lab.busy)
                     }
-                } header: { Text("RVC 6 · Ten voices") }
+                } header: { Text("RVC 7 · Trained voice test") }
                 Section("1   Target voice") {
                     Picker("Voice", selection: $lab.voice) {
+                        if !lab.trainedName.isEmpty { Text(lab.trainedName).tag("Trained") }
                         ForEach(Lab.voices,id: \.self) { id in
-                            if id == "MEmber" { Text("Male · Ember").tag(id) }
-                            else if id == "FVelvet" { Text("Female · Velvet").tag(id) }
-                            else { Text(id == "MBlend" ? "Male Blend" : (id.hasPrefix("M") ? "Male · " : "Female · ") + id).tag(id) }
+                            Text(id.hasPrefix("M") ? "Male · 226" : "Female · 231").tag(id)
                         }
                     }.pickerStyle(.navigationLink)
+                    if lab.voice == "Trained" && lab.automatic {
+                        Text("Target pitch · \(Int(lab.targetHz)) Hz")
+                        Slider(value:$lab.targetHz,in:80...300,step:5)
+                    }
                     Picker("Pitch detector", selection: $lab.detector) {
                         ForEach(["RMVPE","YIN","Both"], id: \.self) { Text($0) }
                     }.pickerStyle(.segmented)
@@ -347,13 +360,9 @@ struct ContentView: View {
                     Slider(value: $lab.strength,in: 0...100,step: 5)
                     Text("Higher values borrow more speech features from the target. At 0% the voice model still converts your phrase.").font(.footnote)
                 }.disabled(lab.busy)
-                Section("Custom tone") {
-                    Button("Import reference", systemImage: "person.wave.2") { target = true; picking = true }
-                    if lab.reference != nil {
-                        Toggle("Use custom tone", isOn: $lab.custom)
-                        Text(lab.referenceName).font(.caption)
-                    }
-                    Text("Use 10–30 seconds of one speaker you have permission to use. Choose a similar base voice above. Matches tonal balance and, with automatic pitch, speaking pitch. This does not clone identity.").font(.footnote)
+                Section("Trained voice") {
+                    Button("Import trained model",systemImage:"folder") { target = true; picking = true }
+                    Text("Select your own VoiceShift 7 .onnx file. Import trusted models only. The voice is available until you clear or leave the app.").font(.footnote)
                 }.disabled(lab.busy)
                 Section("2   Your phrase") {
                     Picker("Next take", selection: $lab.duration) {
@@ -376,7 +385,7 @@ struct ContentView: View {
                 } footer: {
                     Text("Only converted speech plays. No uploads or saved profiles. Leaving the app clears audio and cached speech features. Voices adapted from Nekochu VCTK models. An active model operation can take a moment to stop.")
                 }
-            }.navigationTitle("VoiceShift RVC")
+            }.navigationTitle("VoiceShift 7")
         }
         .fullScreenCover(isPresented: $picking) {
             ReferencePicker { url in
