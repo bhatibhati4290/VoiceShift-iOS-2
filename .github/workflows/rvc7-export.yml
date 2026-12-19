@@ -1,0 +1,81 @@
+name: RVC 7 graph tests
+on:
+  push:
+    paths: ['tools/export_rvc7.py','tools/pitch7.py','.github/workflows/rvc7-export.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      OMP_NUM_THREADS: '2'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '180'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==1.26.4 scipy transformers==4.46.3 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0 faiss-cpu==1.9.0 requests
+          git init rvc
+          git -C rvc fetch --depth 1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 9f2f0559e6932c10c48642d404e7d2e771d9db43
+          git -C rvc checkout --detach FETCH_HEAD
+          cp tools/export_rvc7.py rvc/export_rvc.py
+          cd rvc
+          mkdir Models
+          cp LICENSE* Models/
+          curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o Models/Apache.txt
+          python -u export_rvc.py
+          curl -fsSL --retry 2 https://raw.githubusercontent.com/auspicious3000/contentvec/main/LICENSE -o Models/ContentVec-License.txt || curl -fsSL --retry 2 https://raw.githubusercontent.com/auspicious3000/contentvec/master/LICENSE -o Models/ContentVec-License.txt
+      - run: mv rvc/Models Models
+      - uses: actions/upload-artifact@v4
+        with:
+          path: Models
+          name: Models
+          retention-days: 3
+          compression-level: 0
+  fixtures:
+    env:
+      OMP_NUM_THREADS: "2"
+      HF_HUB_DISABLE_XET: "1"
+      HF_HUB_DOWNLOAD_TIMEOUT: "180"
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng
+          mkdir Fixtures
+          espeak-ng -v en-us -s 135 -w Fixtures/Long.wav "Today I woke up early and took the train to the coast. When I reached the station, I could hear the waves crashing on the beach. I walked along the shore until the sun came up. Later I called my friend and told her how beautiful the morning had been."
+          espeak-ng -a 55 -v en-us -s 155 -w Fixtures/English.wav "When will you be back? I wanted to ask about your trip."
+          espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hindi.wav "तुम आज घर कब आ रहे हो? मुझे तुमसे बात करनी है।"
+          espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hinglish.wav "कल मेरी meeting है, उसके बाद phone करना, okay?"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==1.26.4 scipy librosa==0.10.2.post1 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0
+          git init rvc
+          git -C rvc fetch --depth 1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 9f2f0559e6932c10c48642d404e7d2e771d9db43
+          git -C rvc checkout --detach FETCH_HEAD
+          cp src/tools/pitch7.py rvc/export_pitch.py
+          cd rvc
+          sed -i '/^from infer.lib import jit$/d' infer/lib/rmvpe.py
+          python -u export_pitch.py
+          cp Pitch.onnx Pitch-Notice.txt ../Fixtures/
+      - uses: actions/upload-artifact@v4
+        with:
+          path: Fixtures
+          name: Fixtures
+          retention-days: 3
+          compression-level: 0
