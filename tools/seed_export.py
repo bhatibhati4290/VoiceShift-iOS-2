@@ -117,6 +117,10 @@ class Step(nn.Module):
         s=p[C*T:].reshape(1,-1)
         z=x.reshape(1,C,T)
         y=torch.cat([torch.zeros_like(z),z],2)
+        if getattr(self,"fast",False):
+            frames=3*T if isinstance(self,LongPrompt) else 2*T
+            pred=self.net(y,torch.cat([m,torch.zeros_like(z)],2),torch.LongTensor([frames]),t,s,mu)
+            return (z+dt*pred[:,:,-T:]).flatten()
         def pair(a): return torch.cat([a,torch.zeros_like(a)],0)
         pos,neg=self.net(y.repeat(2,1,1),pair(torch.cat([m,torch.zeros_like(m)],2)),torch.LongTensor([2*T]),t.repeat(2),pair(s),pair(mu)).chunk(2,0)
         return (z+dt*(1.7*pos[:,:,T:]-0.7*neg[:,:,T:])).flatten()
@@ -207,19 +211,26 @@ class LongPrompt(nn.Module):
         s=((p1[C*T:]+p2[C*T:])*0.5).reshape(1,-1)
         z=x.reshape(1,C,T)
         y=torch.cat([torch.zeros_like(m),z],2)
+        if getattr(self,"fast",False):
+            frames=3*T if isinstance(self,LongPrompt) else 2*T
+            pred=self.net(y,torch.cat([m,torch.zeros_like(z)],2),torch.LongTensor([frames]),t,s,mu)
+            return (z+dt*pred[:,:,-T:]).flatten()
         def pair(a): return torch.cat([a,torch.zeros_like(a)],0)
         pos,neg=self.net(y.repeat(2,1,1),pair(torch.cat([m,torch.zeros_like(z)],2)),torch.LongTensor([3*T]),t.repeat(2),pair(s),pair(mu)).chunk(2,0)
         return (z+dt*(1.7*pos[:,:,2*T:]-0.7*neg[:,:,2*T:])).flatten()
 long=LongPrompt().eval()
 fixed10=torch.cat([cond,reference,reference,profile,profile])
 export("Step10",long,torch.cat([fixed10,noise,torch.tensor([0.,0.2])]))
-# Isolate the diffusion cost for shorter windows, with fixed 5 s prompt.
-for frames in (43,86,430):
-    z=torch.randn(2,C,T+frames)
-    mu=torch.randn(2,T+frames,D//T)
-    def trial():
-        return model.cfm.estimator(z,torch.zeros_like(z),torch.LongTensor([T+frames]),torch.zeros(2),torch.zeros(2,P-C*T),mu)
-    trial()
-    start=time.monotonic()
-    for _ in range(3): trial()
-    print("BENCH",frames,"frames, three diffusion steps only",time.monotonic()-start)
+
+for net,data,name in [(step,fixed,"Fast"),(long,fixed10,"Fast10")]:
+    inputs=torch.cat([data,noise,torch.tensor([0.,1/3])])
+    baseline=net(inputs)
+    net.fast=True
+    candidate=export(name,net,inputs)
+    assert not torch.allclose(baseline,candidate)
+    state=noise
+    for i in range(3):
+        state=net(torch.cat([data,state,torch.tensor([i/3,1/3])]))
+    wav=dec(state)
+    assert torch.isfinite(wav).all() and wav.std()>1e-5
+    print("PASS single branch",name,wav.shape)
