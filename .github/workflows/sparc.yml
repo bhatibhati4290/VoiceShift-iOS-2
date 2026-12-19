@@ -1,7 +1,7 @@
 name: Berkeley SPARC check
 on:
   push:
-    paths: ['tools/sparc.py','.github/workflows/sparc.yml']
+    paths: ['tools/sparc_test.py','.github/workflows/sparc.yml']
 permissions:
   contents: read
 jobs:
@@ -20,3 +20,9 @@ jobs:
           pip install -q numpy==1.26.4 transformers==4.46.3 huggingface-hub==0.28.1 librosa==0.10.2.post1 torchcrepe==0.0.23 matplotlib soundfile onnx==1.17.0 onnxruntime==1.20.1
           pip install --no-deps speech-articulatory-coding
           python -u tools/sparc_test.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SparcGraphs
+          path: Models
+          retention-days: 1
+          compression-level: 0
