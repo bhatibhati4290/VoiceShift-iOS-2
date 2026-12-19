@@ -1,0 +1,32 @@
+name: StreamVC boundary checks
+on:
+  push:
+    paths: ['tools/joins.py','.github/workflows/joins.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: LiteGraphs
+          path: base
+          run-id: 50477632994
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: LiteGraphs
+          path: lite
+          run-id: 50476417681
+          github-token: ${{ github.token }}
+      - run: |
+          pip install onnxruntime==1.22.0 numpy==1.26.4 soundfile
+          python tools/joins.py
