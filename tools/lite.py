@@ -127,7 +127,7 @@ def envelope(t):
 def lag(x,y):
     a=envelope(x)
     b=envelope(y)
-    vals=[np.corrcoef(a,b[i:i+len(a)])[0,1] for i in range(100)]
+    vals=[np.corrcoef(a,b[i:i+len(a)])[0,1] for i in range(min(100,len(b)-len(a)+1))]
     print("TIMING lag samples",np.argmax(vals)*80,max(vals))
     return int(np.argmax(vals))*80
 offset=lag(x,torch.cat(ys))
@@ -151,3 +151,17 @@ for name in ["second","third","hindi"]:
     wav=torch.cat(parts)
     lag(src,wav)
     sf.write('../'+name+'-full.wav',wav[offset:offset+len(src)].numpy(),16000)
+
+orig=pathlib.Path('../Original')
+old=ort.InferenceSession(str(orig/'Lite.onnx'),providers=['CPUExecutionProvider'])
+for name in ["source","second","third","hindi"]:
+    parts=[]
+    buf=torch.zeros(int((orig/'state.txt').read_text()))
+    src=sample(name)
+    for part in F.pad(src,(0,(-src.numel())%2560+5120)).split(2560):
+        y=torch.from_numpy(old.run(None,{'input':torch.cat([part,sp,buf]).numpy()})[0])
+        parts.append(y[:2560])
+        buf=y[2560:]
+    wav=torch.cat(parts)
+    lag(src,wav)
+    sf.write('../'+name+'-lite.wav',wav[:len(src)].numpy(),16000)

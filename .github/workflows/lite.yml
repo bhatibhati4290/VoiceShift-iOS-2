@@ -4,6 +4,7 @@ on:
     paths: ['.github/workflows/lite.yml','tools/lite.py']
 permissions:
   contents: read
+  actions: read
 jobs:
   lite:
     runs-on: ubuntu-latest
@@ -25,7 +26,7 @@ jobs:
           espeak-ng -v en+f3 -s 140 --stdout "The morning was quiet. I walked to the station to catch a train. There was a very large crowd." | sox -t wav - -r 16000 target.wav trim 0 5
           pip install gdown==5.2.0
           gdown 1Go6iQhBAk_Lug0QjXNcNIumg7Kh_i3Qf -O weights.pt
-          sha256sum weights.pt
+          echo '319e8e7834b1afcf5a23c118d8b23cbbf63bb11a317de9727b1893316dcaf0b3  weights.pt' | sha256sum -c -
           espeak-ng -v en-us -s 165 --stdout "Please bring two blue cups and a glass of cold water." | sox -t wav - -r 16000 second.wav pad 0 5 trim 0 5
           espeak-ng -v en-us -s 165 --stdout "Can you call me back before the last train leaves tonight?" | sox -t wav - -r 16000 third.wav pad 0 5 trim 0 5
           espeak-ng -v hi -s 155 --stdout "कल सुबह मुझे फोन करना और अपना पता भेजना।" | sox -t wav - -r 16000 hindi.wav pad 0 5 trim 0 5
@@ -38,6 +39,12 @@ jobs:
       - run: |
           pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
           pip install numpy==1.26.4 soundfile matplotlib speechbrain==1.0.3 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0 setuptools==75.8.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: LiteGraphs
+          path: Original
+          run-id: 50476417681
+          github-token: ${{ github.token }}
       - name: Export StreamVC Base
         env:
           HF_HUB_DISABLE_XET: '1'
@@ -57,6 +64,6 @@ jobs:
           HF_HUB_DISABLE_XET=1 python - <<'PY'
           from faster_whisper import WhisperModel
           m=WhisperModel('small',device='cpu',compute_type='int8')
-          for path in ('source.wav','converted.wav','second.wav','second-full.wav','third.wav','third-full.wav','hindi.wav','hindi-full.wav'):
+          for path in ('source.wav','converted.wav','second.wav','second-full.wav','third.wav','third-full.wav','hindi.wav','hindi-full.wav','source-lite.wav','second-lite.wav','third-lite.wav','hindi-lite.wav'):
               print("TRANSCRIPT",path," ".join(s.text for s in m.transcribe(path,language='hi' if 'hindi' in path else 'en',temperature=0)[0]))
           PY
