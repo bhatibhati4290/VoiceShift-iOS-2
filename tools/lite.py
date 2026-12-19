@@ -63,7 +63,25 @@ def sample(name):
 x=sample("source")
 ref=sample("target")
 lite=Lite().eval()
-session=export(lite,torch.cat([x[:chunk],torch.randn(704),state]),"Lite")
+probe=torch.cat([x[:chunk],torch.randn(704),state])
+original=lite(probe.clone())
+from src.causal_resblock import ResBlock,LRELU_SLOPE
+def functional(self,x,ctx):
+    a,b=ctx
+    one,two=[],[]
+    for i,(c,d) in enumerate(zip(self.convs1,self.convs2)):
+        j,k=self.buf_indices[i],self.buf_lengths[i]
+        u=torch.cat([a[...,j:j+k],x],-1)
+        one.append(u[...,-k:])
+        v=c(F.leaky_relu(u,LRELU_SLOPE))
+        j,k=self.buf_indices_conv2[i],self.buf_lengths_conv2[i]
+        u=torch.cat([b[...,j:j+k],v],-1)
+        two.append(u[...,-k:])
+        x=d(F.leaky_relu(u,LRELU_SLOPE))+x
+    return x,(torch.cat(one,-1),torch.cat(two,-1))
+ResBlock.forward=functional
+torch.testing.assert_close(lite(probe),original)
+session=export(lite,probe,"Lite")
 class Profile(nn.Module):
     def __init__(self):
         super().__init__()
