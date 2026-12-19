@@ -1,0 +1,26 @@
+name: Berkeley RT-VC check
+on:
+  push:
+    paths: ['tools/rtvc.py','.github/workflows/rtvc.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          git init rt
+          git -C rt fetch --depth=1 https://github.com/Berkeley-Speech-Group/RT-VC.git 9d9a55d0fb6cd53ebba108a0bab3380b1fc3c066
+          git -C rt checkout --detach FETCH_HEAD
+          cd rt
+          git ls-tree -rl HEAD src | cut -c 54- | head -120
+          python - <<'PY'
+          import json,pathlib
+          for f in pathlib.Path("src").rglob("*.ipynb"):
+              print("NOTE",f)
+              print("\n".join("".join(c["source"]) for c in json.load(open(f))["cells"] if c["cell_type"]=="code")[:8000])
+          PY
