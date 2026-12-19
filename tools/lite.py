@@ -12,14 +12,14 @@ from huggingface_hub import hf_hub_download
 torch.set_grad_enabled(False)
 torch.set_num_threads(2)
 torch.manual_seed(42)
-h=AttrDict(json.load(open("experiments/lite/config.json")))
+h=AttrDict(json.load(open("experiments/base/config.json")))
 ck=torch.load("../weights.pt",map_location="cpu",weights_only=True)
 enc,gen=Encoder(h),CodeGenerator(h)
 for net,key in [(enc,'encoder'),(gen,'generator')]:
     net.load_state_dict(ck[key])
     net.eval()
     net.remove_weight_norm()
-chunk=2560
+chunk=5120
 flat,spec=tree_flatten((enc.init_buffers(1,'cpu'),gen.init_buffers(1,'cpu')))
 # Width-one convolutions have no historical samples. Keep those tensors out of ONNX.
 sizes=[t.numel() for t in flat if t.numel()]
@@ -112,7 +112,7 @@ assert sp.numel()==704
 v=state
 ys=[]
 times=[]
-for part in F.pad(x,(0,(-x.numel())%chunk)).split(chunk):
+for part in F.pad(x,(0,(-x.numel())%chunk+chunk)).split(chunk):
     inp=torch.cat([part,sp,v])
     start=time.monotonic()
     y=torch.from_numpy(session.run(None,{'input':inp.numpy()})[0])
@@ -122,9 +122,32 @@ for part in F.pad(x,(0,(-x.numel())%chunk)).split(chunk):
     assert (target[:chunk]-y[:chunk]).norm()/target[:chunk].norm().clamp_min(.001)<.04
     ys.append(y[:chunk])
     v=y[chunk:]
-audio=torch.cat(ys)[:len(x)]
+def envelope(t):
+    return t[:(len(t)//80)*80].reshape(-1,80).square().mean(1).sqrt().numpy()
+def lag(x,y):
+    a=envelope(x)
+    b=envelope(y)
+    vals=[np.corrcoef(a,b[i:i+len(a)])[0,1] for i in range(100)]
+    print("TIMING lag samples",np.argmax(vals)*80,max(vals))
+    return int(np.argmax(vals))*80
+offset=lag(x,torch.cat(ys))
+audio=torch.cat(ys)[offset:offset+len(x)]
+(out/'delay.txt').write_text(str(offset))
 assert torch.isfinite(audio).all() and audio.std()>0.0001
-print("TIMING 160ms chunk ms",np.percentile(times,[50,95,100]),"std",audio.std())
+print("TIMING 320ms chunk ms",1000*np.percentile(times,[50,95,100]),"std",audio.std())
 (out/'state.txt').write_text(str(state.numel()))
 sp.numpy().tofile(out/'TestVoice.bin')
 sf.write('../converted.wav',audio.numpy(),16000)
+
+for name in ["second","third","hindi"]:
+    src=sample(name)
+    parts=[]
+    buf=state
+    for part in F.pad(src,(0,(-src.numel())%chunk+chunk)).split(chunk):
+        inp=torch.cat([part,sp,buf])
+        y=torch.from_numpy(session.run(None,{'input':inp.numpy()})[0])
+        parts.append(y[:chunk])
+        buf=y[chunk:]
+    wav=torch.cat(parts)
+    lag(src,wav)
+    sf.write('../'+name+'-full.wav',wav[offset:offset+len(src)].numpy(),16000)

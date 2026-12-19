@@ -1,4 +1,4 @@
-name: StreamVC Lite checkpoint validation
+name: StreamVC Base speech comparison
 on:
   push:
     paths: ['.github/workflows/lite.yml','tools/lite.py']
@@ -24,8 +24,11 @@ jobs:
           espeak-ng -v en-us -s 155 --stdout "When will you be back? I wanted to ask about your trip." | sox -t wav - -r 16000 source.wav pad 0 5 trim 0 5
           espeak-ng -v en+f3 -s 140 --stdout "The morning was quiet. I walked to the station to catch a train. There was a very large crowd." | sox -t wav - -r 16000 target.wav trim 0 5
           pip install gdown==5.2.0
-          gdown 1VJR6hoEaH3tH6E7oKBxJN_-YRtr8F1HB -O weights.pt
-          echo '69a0394ca2e1dfefb708d1b2bd96a8f4c594a040975468d4febc370fd34b4cb0  weights.pt' | sha256sum -c -
+          gdown 1Go6iQhBAk_Lug0QjXNcNIumg7Kh_i3Qf -O weights.pt
+          sha256sum weights.pt
+          espeak-ng -v en-us -s 165 --stdout "Please bring two blue cups and a glass of cold water." | sox -t wav - -r 16000 second.wav pad 0 5 trim 0 5
+          espeak-ng -v en-us -s 165 --stdout "Can you call me back before the last train leaves tonight?" | sox -t wav - -r 16000 third.wav pad 0 5 trim 0 5
+          espeak-ng -v hi -s 155 --stdout "कल सुबह मुझे फोन करना और अपना पता भेजना।" | sox -t wav - -r 16000 hindi.wav pad 0 5 trim 0 5
           git init psi
           git -C psi fetch --depth 1 https://github.com/PSI-TAMU/streamVC.git 189120d80db12f75f2fade6f33cd4d28ad5e9574
           git -C psi checkout --detach FETCH_HEAD
@@ -35,7 +38,7 @@ jobs:
       - run: |
           pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
           pip install numpy==1.26.4 soundfile matplotlib speechbrain==1.0.3 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0 setuptools==75.8.0
-      - name: Export StreamVC Lite
+      - name: Export StreamVC Base
         env:
           HF_HUB_DISABLE_XET: '1'
           HF_HUB_DOWNLOAD_TIMEOUT: '180'
@@ -54,6 +57,6 @@ jobs:
           HF_HUB_DISABLE_XET=1 python - <<'PY'
           from faster_whisper import WhisperModel
           m=WhisperModel('small',device='cpu',compute_type='int8')
-          for path in ('source.wav','converted.wav'):
-              print("TRANSCRIPT",path," ".join(s.text for s in m.transcribe(path,language='en',temperature=0)[0]))
+          for path in ('source.wav','converted.wav','second.wav','second-full.wav','third.wav','third-full.wav','hindi.wav','hindi-full.wav'):
+              print("TRANSCRIPT",path," ".join(s.text for s in m.transcribe(path,language='hi' if 'hindi' in path else 'en',temperature=0)[0]))
           PY
