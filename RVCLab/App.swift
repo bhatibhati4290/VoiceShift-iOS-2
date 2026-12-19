@@ -33,7 +33,7 @@ private final class Clip {
     let complete = DispatchSemaphore(value: 0)
     let requested: Int
     init?(_ rate: Double, seconds: Int) {
-        requested = seconds * 22050
+        requested = seconds * 16000
         guard rate > 0, rate <= 384000,
               let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(rate * (Double(seconds) + 0.05)))
@@ -66,7 +66,7 @@ private final class Clip {
     func hasFinished() -> Bool { complete.wait(timeout: .now()) == .success }
 
     func window() throws -> [Float] {
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
               let converter = AVAudioConverter(from: pcm.format, to: format),
               let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(requested + 4000))
         else { throw ProbeError.capture }
@@ -90,34 +90,20 @@ private enum ProbeError: Error { case capture, invalidAudio }
 @MainActor private final class Lab: ObservableObject {
     @Published var busy = false
     @Published var status = "Record or import a short phrase"
-    static let voices: [String] = {
-        guard let url = Bundle.main.url(forResource: "Voices",withExtension: "txt"),
-              let text = try? String(contentsOf:url,encoding:.utf8) else { return [] }
-        return text.components(separatedBy:.newlines).filter { !$0.isEmpty }
-    }()
     @Published var duration = 15
     @Published var reference: [Float]?
     @Published var referenceName = ""
-    @Published var custom = false
-    @Published var voice = Lab.voices.first ?? ""
-    @Published var pitch = 0.0
-    @Published var expressive = true
-    @Published var automatic = true
-    @Published var strength = 45.0
     private var model: RVCEngine?
     @Published var lift = false
     @Published var diagnostics = ""
     @Published var source: [Float]?
-    @Published var detector = "RMVPE"
-    @Published var rendered = ""
-    @Published var alternate: [Float]?
     @Published var audio: [Float]?
     @Published var result = ""
     @Published var route = ""
     private var engine = AVAudioEngine()
     private let session = AVAudioSession.sharedInstance()
     private var task: Task<Void,Never>?
-    private var worker: Task<([Float], [Float]?, String),Error>?
+    private var worker: Task<[Float],Error>?
     private var tapped = false
     private var player: AVAudioPlayerNode?
     private var generation = UUID()
@@ -136,10 +122,10 @@ private enum ProbeError: Error { case capture, invalidAudio }
         task?.cancel()
         worker?.cancel()
         closeAudio()
-        reference = nil; referenceName = ""; custom = false
+        reference = nil; referenceName = ""
         source = nil
         model = nil
-        audio = nil; alternate = nil
+        audio = nil
         busy = false
         result = ""
         diagnostics = ""
@@ -165,15 +151,13 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 if target {
                     reference = values
                     referenceName = url.lastPathComponent
-                    custom = true
-                    automatic = true
-                    audio = nil; alternate = nil; result = ""
-                    status = "Custom tone ready"
+                    audio = nil; result = ""
+                    status = "Reference ready"
                     return
                 }
                 source = values
                 diagnostics = "From Files · " + url.lastPathComponent
-                audio = nil; alternate = nil
+                audio = nil
                 result = ""
                 status = "Phrase ready"
             } catch { if id == generation { status = error.localizedDescription } }
@@ -182,7 +166,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     func record() {
         guard !busy else { return }
         generation = UUID()
-        audio = nil; alternate = nil
+        audio = nil
         result = ""
         let seconds = duration
         let ticks = (seconds + 3) * 20
@@ -228,54 +212,41 @@ private enum ProbeError: Error { case capture, invalidAudio }
     }
 
     func convert() {
-        guard !busy, let source, !voice.isEmpty, let dir = Bundle.main.resourceURL else { return }
-        let id = generation, boosted = lift, name = voice, mix = Float(strength/100), tune = Float(pitch), auto = automatic, expression = expressive, mode = detector
-        let profile = custom ? reference : nil
+        guard !busy, let source, let reference, let dir = Bundle.main.resourceURL else { return }
+        let id = generation, boosted = lift
         if model == nil { model = try? RVCEngine(dir) }
         guard let runner = model else { status = "Cannot load model"; return }
-        status = mode == "Both" ? "Converting RMVPE and YIN…" : "Converting with " + mode
         busy = true
-        audio = nil; alternate = nil
+        status = "Preparing Lite"
+        audio = nil
         result = ""
-        let start = ProcessInfo.processInfo.systemUptime
         let job = Task.detached(priority: .userInitiated) {
-            let input = boosted ? Levels.lift(source) : source
-            func render(_ neural: Bool) throws -> [Float] {
-                try Task.checkCancellation()
-                return try runner.convert(source: input, voice: name, strength: mix, semitones: tune, automatic: auto, expressive: expression, neural: neural, reference: profile) { _ in }
+            try runner.convert(source: boosted ? Levels.lift(source) : source, reference:reference) { stage in
+                Task { @MainActor [weak self] in
+                    if let self, self.generation == id && self.busy { self.status = stage }
+                }
             }
-            let first = try render(mode != "YIN")
-            let info = runner.report
-            let second: [Float]? = mode == "Both" ? try render(false) : nil
-            return (first, second, info + (second == nil ? "" : "\n" + runner.report))
         }
         worker = job
         task = Task {
             defer { if generation == id { busy = false; worker = nil } }
             do {
-                let (output, other, timing) = try await job.value
+                let output = try await job.value
                 guard id == generation else { return }
                 audio = output
-                alternate = other
-                rendered = mode == "YIN" ? "YIN" : "RMVPE"
-                let elapsed = ProcessInfo.processInfo.systemUptime - start
-                result = String(format: "%@ · %.0f%% · %.2f s · %.2f× clip length",name,mix*100,elapsed,elapsed/(Double(source.count)/22050))
-                if profile != nil { result += " · Custom tone" }
-                result += expression ? " · Expressive" : " · Expression off"
-                result += boosted ? " · Lift on" : " · Lift off"
-                result += "\n" + timing + "\n" + Levels.check(source, output)
+                result = runner.report + "\n" + Levels.check(source,output)
                 status = "Conversion ready"
-            } catch { if id == generation { status = error.localizedDescription } }
+            } catch { if generation == id { status = error.localizedDescription } }
         }
     }
-    func play(other: Bool = false) {
-        guard !busy, let audio = (other ? alternate : self.audio) else { return }
+    func play() {
+        guard !busy, let audio else { return }
         status = "Playing converted clip"
         startPlayback(audio)
     }
     private func startPlayback(_ preview: [Float]) {
         guard !preview.isEmpty,
-              let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
+              let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(preview.count))
         else { busy = false; status = "Playback unavailable"; return }
         busy = true
@@ -321,39 +292,13 @@ struct ContentView: View {
                     }
                     if !lab.result.isEmpty { Text(lab.result).monospacedDigit() }
                     if lab.audio != nil {
-                        Button("Play " + lab.rendered, systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
+                        Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                    if lab.alternate != nil {
-                        Button("Play YIN", systemImage: "play.fill") { lab.play(other: true) }.disabled(lab.busy)
-                    }
-                } header: { Text("RVC 6 · Ten voices") }
+                } header: { Text("StreamVC Lite · Clip test") }
                 Section("1   Target voice") {
-                    Picker("Voice", selection: $lab.voice) {
-                        ForEach(Lab.voices,id: \.self) { id in
-                            if id == "MEmber" { Text("Male · Ember").tag(id) }
-                            else if id == "FVelvet" { Text("Female · Velvet").tag(id) }
-                            else { Text(id == "MBlend" ? "Male Blend" : (id.hasPrefix("M") ? "Male · " : "Female · ") + id).tag(id) }
-                        }
-                    }.pickerStyle(.navigationLink)
-                    Picker("Pitch detector", selection: $lab.detector) {
-                        ForEach(["RMVPE","YIN","Both"], id: \.self) { Text($0) }
-                    }.pickerStyle(.segmented)
-                    Text("Both converts twice with the same settings. Speech analysis is shared. First use includes model loading.").font(.footnote)
-                    Toggle("Preserve expression", isOn: $lab.expressive)
-                    Text("Turn off to disable accent and loudness adjustments.").font(.footnote)
-                    Toggle("Match pitch automatically", isOn: $lab.automatic)
-                    Stepper("Pitch trim · \(Int(lab.pitch)) semitones", value: $lab.pitch, in: -12...12)
-                    Text("Retrieval strength · \(Int(lab.strength))%")
-                    Slider(value: $lab.strength,in: 0...100,step: 5)
-                    Text("Higher values borrow more speech features from the target. At 0% the voice model still converts your phrase.").font(.footnote)
-                }.disabled(lab.busy)
-                Section("Custom tone") {
-                    Button("Import reference", systemImage: "person.wave.2") { target = true; picking = true }
-                    if lab.reference != nil {
-                        Toggle("Use custom tone", isOn: $lab.custom)
-                        Text(lab.referenceName).font(.caption)
-                    }
-                    Text("Use 10–30 seconds of one speaker you have permission to use. Choose a similar base voice above. Matches tonal balance and, with automatic pitch, speaking pitch. This does not clone identity.").font(.footnote)
+                    Button("Import reference", systemImage: "folder") { target = true; picking = true }
+                    if lab.reference != nil { Text(lab.referenceName).font(.caption) }
+                    Text("Choose a 10–30 second WAV or M4A of a single speaker who gave permission. Lite analyzes a clear five-second section on this device.").font(.footnote)
                 }.disabled(lab.busy)
                 Section("2   Your phrase") {
                     Picker("Next take", selection: $lab.duration) {
@@ -362,21 +307,21 @@ struct ContentView: View {
                     }.pickerStyle(.segmented)
                     Button("Record \(lab.duration) seconds", systemImage: "waveform") { lab.record() }
                     Button("Import phrase · up to \(lab.duration) seconds", systemImage: "folder") { target = false; picking = true }
-                    if let take = lab.source { Text("\(take.count/22050) s · " + lab.diagnostics).font(.footnote) }
+                    if let take = lab.source { Text("\(take.count/16000) s · " + lab.diagnostics).font(.footnote) }
                     Toggle("Lift quiet syllables", isOn: $lab.lift)
                     Text("Convert again to apply changes. Lift raises softer sections by up to 6 dB before conversion.").font(.footnote)
                 }.disabled(lab.busy)
                 Section("3   Convert") {
-                    Text("Compare voices on one take. The app reuses speech features until you change the input or clear it.").font(.footnote)
+                    Text("The app processes 160 ms at a time. Late counts show chunks that took longer than 160 ms to compute. Playback starts only when you tap Play.").font(.footnote)
                     Button("Convert on iPhone", systemImage: "wand.and.stars") { lab.convert() }
-                        .disabled(lab.voice.isEmpty || lab.source == nil)
+                        .disabled(lab.reference == nil || lab.source == nil)
                 }.disabled(lab.busy)
                 Section {
                     Button("Stop and clear all audio", role: .destructive) { lab.clear() }
                 } footer: {
-                    Text("Only converted speech plays. No uploads or saved profiles. Leaving the app clears audio and cached speech features. Voices adapted from Nekochu VCTK models. An active model operation can take a moment to stop.")
+                    Text("Only converted speech plays. No uploads or saved profiles. Leaving the app clears audio and cached speech features. PSI Lab, Texas A&M · SpeechBrain speaker encoders. An active model operation can take a moment to stop.")
                 }
-            }.navigationTitle("VoiceShift RVC")
+            }.navigationTitle("VoiceShift Lite")
         }
         .fullScreenCover(isPresented: $picking) {
             ReferencePicker { url in

@@ -1,5 +1,5 @@
-name: RVC native compile
-run-name: RVC 6 custom tone and 15 seconds on macOS 26
+name: StreamVC Lite native
+run-name: StreamVC Lite on macOS 26
 on:
   push:
     paths:
@@ -9,77 +9,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  convert:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    env:
-      OMP_NUM_THREADS: '2'
-      HF_HUB_DISABLE_XET: '1'
-      HF_HUB_DOWNLOAD_TIMEOUT: '180'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: |
-          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
-          pip install numpy==1.26.4 scipy transformers==4.46.3 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0 faiss-cpu==1.9.0 requests
-          git init rvc
-          git -C rvc fetch --depth 1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 9f2f0559e6932c10c48642d404e7d2e771d9db43
-          git -C rvc checkout --detach FETCH_HEAD
-          cp tools/export_rvc6.py rvc/export_rvc.py
-          cd rvc
-          mkdir Models
-          cp LICENSE* Models/
-          curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o Models/Apache.txt
-          python -u export_rvc.py
-          curl -fsSL --retry 2 https://raw.githubusercontent.com/auspicious3000/contentvec/main/LICENSE -o Models/ContentVec-License.txt || curl -fsSL --retry 2 https://raw.githubusercontent.com/auspicious3000/contentvec/master/LICENSE -o Models/ContentVec-License.txt
-      - run: mv rvc/Models Models
-      - uses: actions/cache/save@v4
-        with:
-          path: Models
-          key: voices-${{ github.run_id }}-${{ github.run_attempt }}
-  fixtures:
-    env:
-      OMP_NUM_THREADS: "2"
-      HF_HUB_DISABLE_XET: "1"
-      HF_HUB_DOWNLOAD_TIMEOUT: "180"
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y espeak-ng
-          mkdir Fixtures
-          espeak-ng -v en-us -s 135 -w Fixtures/Long.wav "Today I woke up early and took the train to the coast. When I reached the station, I could hear the waves crashing on the beach. I walked along the shore until the sun came up. Later I called my friend and told her how beautiful the morning had been."
-          espeak-ng -a 55 -v en-us -s 155 -w Fixtures/English.wav "When will you be back? I wanted to ask about your trip."
-          espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hindi.wav "तुम आज घर कब आ रहे हो? मुझे तुमसे बात करनी है।"
-          espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hinglish.wav "कल मेरी meeting है, उसके बाद phone करना, okay?"
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          path: src
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: |
-          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
-          pip install numpy==1.26.4 scipy librosa==0.10.2.post1 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0
-          git init rvc
-          git -C rvc fetch --depth 1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 9f2f0559e6932c10c48642d404e7d2e771d9db43
-          git -C rvc checkout --detach FETCH_HEAD
-          cp src/tools/export_pitch.py rvc/
-          cd rvc
-          sed -i '/^from infer.lib import jit$/d' infer/lib/rmvpe.py
-          python -u export_pitch.py
-          cp Pitch.onnx Pitch-Notice.txt ../Fixtures/
-      - uses: actions/cache/save@v4
-        with:
-          path: Fixtures
-          key: rvc6-inputs-${{ github.run_id }}-${{ github.run_attempt }}
   compile:
-    needs: [fixtures, convert]
     runs-on: macos-26
     timeout-minutes: 50
     steps:
@@ -104,7 +34,7 @@ jobs:
           set -eu
           cd RVCLab
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.rvc6preview CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.streamlitepreview CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -118,79 +48,36 @@ jobs:
           clang++ -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
           swiftc -O -import-objc-header Bridge.h main.swift RVCEngine.swift Reference.swift Bridge.o -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../RVCCheck
           otool -L ../RVCCheck
-      - uses: actions/cache/restore@v4
+      - uses: actions/download-artifact@v4
         with:
+          name: LiteGraphs
           path: Models
-          key: voices-${{ github.run_id }}-${{ github.run_attempt }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v4
-        with:
-          path: Fixtures
-          key: rvc6-inputs-${{ github.run_id }}-${{ github.run_attempt }}
-          fail-on-cache-miss: true
-      - run: cp Fixtures/Pitch* Models/
+          run-id: 50476417681
+          github-token: ${{ github.token }}
       - name: Run native inference and check unsigned package
         run: |
           set -eu
           /usr/bin/time -l ./RVCCheck "$PWD/Models"
           app=Payload/RVCLab.app
-          for file in Pitch.onnx Pitch-Notice.txt Content.onnx Voices.txt ContentVec-License.txt Apache.txt Notices.txt $(cat Models/Voices.txt | sed "s/$/.onnx/"); do
+          curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o "$app/Apache.txt"
+          echo "StreamVC Lite by PSI Lab, Texas A&M. Speaker embeddings from speechbrain/spkrec-xvect-voxceleb and speechbrain/spkrec-ecapa-voxceleb (Apache 2.0). Adapted to ONNX, with chunked inference and local reference processing." > "$app/Notices.txt"
+          for file in Lite.onnx Speaker.onnx PSI-License.txt state.txt; do
             test -s "Models/$file"
             cp "Models/$file" "$app/"
             cmp "Models/$file" "$app/$file"
           done
-          cp "$(find Models -name 'LICENSE*' | head -1)" "$app/RVC-License.txt"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.rvc6preview
+
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.streamlitepreview
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-RVC-6-unsigned.ipa Payload
-          unzip -tq VoiceShift-RVC-6-unsigned.ipa
+          zip -qr VoiceShift-StreamLite-1-unsigned.ipa Payload
+          unzip -tq VoiceShift-StreamLite-1-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-RVC-6-unsigned
-          path: VoiceShift-RVC-6-unsigned.ipa
+          name: VoiceShift-StreamLite-1-unsigned
+          path: VoiceShift-StreamLite-1-unsigned.ipa
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
-      - uses: actions/cache/save@v4
-        with:
-          path: Check
-          key: rvc6-samples-${{ github.run_id }}-${{ github.run_attempt }}
-  intelligibility:
-    needs: compile
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      HF_HUB_DISABLE_XET: '1'
-      HF_HUB_DOWNLOAD_TIMEOUT: '180'
-    steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - uses: actions/cache/restore@v4
-        with:
-          path: Check
-          key: rvc6-samples-${{ github.run_id }}-${{ github.run_attempt }}
-          fail-on-cache-miss: true
-      - run: |
-          pip install faster-whisper==1.1.1 scipy 'huggingface-hub>=0.30,<1'
-          python -u - <<'PY'
-          from faster_whisper import WhisperModel
-          from pathlib import Path
-          from scipy.signal import resample_poly
-          import numpy as np, re, difflib
-          model=WhisperModel("small",device="cpu",compute_type="int8",cpu_threads=3)
-          def words(s): return re.findall("[a-z]+",s.lower())
-          expected=words("When will you be back I wanted to ask about your trip")
-          for path in sorted(Path("Check").glob("*.f32")):
-              x=resample_poly(np.fromfile(path,dtype="<f4"),320,441)
-              language="en" if path.stem.startswith("English") else "hi"
-              segments,_=model.transcribe(x,language=language,beam_size=3,temperature=0,condition_on_previous_text=False)
-              line=" ".join(s.text for s in segments)
-              print("TRANSCRIPT",path.stem,line,flush=True)
-              if language=="en":
-                  matches=sum(b.size for b in difflib.SequenceMatcher(None,expected,words(line)).get_matching_blocks())
-                  print("SCORE",path.stem,matches,"of",len(expected),flush=True)
-          PY

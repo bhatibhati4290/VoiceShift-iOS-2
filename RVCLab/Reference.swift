@@ -15,7 +15,7 @@ enum ProfileFailure: LocalizedError {
 }
 
 enum VoiceProfile {
-    static let rate = 22050
+    static let rate = 16000
     static let size = 5 * rate
     static let padded = 431 * 256
 
@@ -99,8 +99,8 @@ enum VoiceProfile {
             guard chunk.allSatisfy({ $0.isFinite }), chunk.lazy.filter({ abs($0) > 0.995 }).prefix(50).count < 50 else { continue }
             let peak = chunk.reduce(Float.zero) { max($0,abs($1)) }
             let threshold = max(0.002,peak*0.025)
-            let occupied = stride(from: 0, to: size, by: 441).filter { i in
-                chunk[i..<(i+441)].reduce(Float.zero) { $0+$1*$1 } > threshold * threshold * 441
+            let occupied = stride(from: 0, to: size, by: 320).filter { i in
+                chunk[i..<(i+320)].reduce(Float.zero) { $0+$1*$1 } > threshold * threshold * 320
             }.count
             if occupied > score {
                 score = occupied
@@ -115,8 +115,8 @@ enum VoiceProfile {
 
 enum Levels {
     static func blocks(_ x: [Float]) -> [Float] {
-        stride(from: 0, to: x.count, by: 441).map { i in
-            let end = min(x.count,i+441)
+        stride(from: 0, to: x.count, by: 320).map { i in
+            let end = min(x.count,i+320)
             let e = x[i..<end].reduce(Float.zero) { $0 + $1*$1 }
             return sqrt(e / Float(end-i))
         }
@@ -133,7 +133,7 @@ enum Levels {
         var smooth: Float = 1
         var y = x
         for i in x.indices {
-            smooth += (gain[i/441]-smooth)*0.001
+            smooth += (gain[i/320]-smooth)*0.001
             y[i] *= smooth
         }
         let trim = min(1,0.90 / max(0.001,y.reduce(Float.zero) { max($0,abs($1)) }))
