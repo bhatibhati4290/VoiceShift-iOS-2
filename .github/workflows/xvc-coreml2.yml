@@ -1,0 +1,54 @@
+name: Voice model feasibility
+on:
+  push:
+    paths: ['.github/workflows/xvc-coreml2.yml']
+permissions: {}
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q onnxruntime==1.22.0 numpy onnx==1.17.0
+          python -u - <<'PY'
+          import numpy as np, onnxruntime as ort, time, json, urllib.request as u,subprocess,hashlib
+          repo='JohnBlvck/FluffyVoices'
+          info=json.load(u.urlopen('https://huggingface.co/api/models/'+repo+'?blobs=true'))
+          print('revision',info['sha'])
+          print('EP',ort.get_available_providers())
+          assert 'CoreMLExecutionProvider' in ort.get_available_providers()
+          import onnx
+          for name in ['converter_480','semantic_tokenizer_480']:
+              try:
+                  f=name+'.onnx'
+                  item=next(i for i in info['siblings'] if i['rfilename']==f)
+                  subprocess.run(['curl','-fsSL','--retry','2','--max-time','190','https://huggingface.co/'+repo+'/resolve/'+info['sha']+'/'+f,'-o',f],check=True)
+                  with open(f,'rb') as h: assert hashlib.file_digest(h,'sha256').hexdigest()==item['lfs']['sha256']
+                  opt=ort.SessionOptions()
+                  opt.intra_op_num_threads=2
+                  opt.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+                  graph=onnx.load(f)
+                  for v in [*graph.graph.input,*graph.graph.output]:
+                      if v.name in ['speech_tokens','source_latents','frame_condition','converted_latents']:
+                          v.type.tensor_type.shape.dim[-1].dim_value={'speech_tokens':6,'frame_condition':401}.get(v.name,24)
+                  onnx.save(graph,'static.onnx')
+                  del graph
+                  x=np.random.default_rng(8).normal(0,.08,(1,1024,24) if name=='sac_decoder' else (1,1,7680)).astype('f')
+                  for ep in [['CPUExecutionProvider'],[('CoreMLExecutionProvider',{'ModelFormat':'MLProgram','MLComputeUnits':'ALL'}),'CPUExecutionProvider']]:
+                      t=time.perf_counter()
+                      net=ort.InferenceSession('static.onnx',opt,providers=ep)
+                      print('INIT',name,net.get_providers(),time.perf_counter()-t)
+                      times=[]
+                      for i in range(5):
+                          t=time.perf_counter()
+                          args={i.name:np.ones(i.shape,{'tensor(float)':np.float32,'tensor(int32)':np.int32,'tensor(int64)':np.int64}[i.type]) for i in net.get_inputs()}
+                          y=net.run(None,args)[0]
+                          times.append(time.perf_counter()-t)
+                      if len(ep)==1: base=y
+                      print('PERF',name,ep[0],times,'error',np.linalg.norm(y-base)/max(1e-9,np.linalg.norm(base)))
+                      del net
+              except Exception as e: print('PROBE ERROR',str(e)[:500])
+          PY
