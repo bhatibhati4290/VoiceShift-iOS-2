@@ -1,0 +1,80 @@
+name: SPARC native audit
+on:
+  push:
+    paths: ['.github/workflows/sparc-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd RVCLab
+          curl --retry 3 -fsSL https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.22.0/microsoft.ml.onnxruntime.1.22.0.nupkg -o ort.zip
+          unzip -q ort.zip -d ort
+          ls -l ort/runtimes/{ios,osx-arm64}/native/
+          unzip -q ort/runtimes/ios/native/onnxruntime.xcframework.zip -d unpack
+          cp -R "$(find unpack -name onnxruntime.xcframework -type d | head -1)" .
+          mkdir headers
+          cp "$(dirname "$(find onnxruntime.xcframework ort -name onnxruntime_cxx_api.h | head -1)")/"*.h headers/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("RVCEngine.swift")
+          s=p.read_text()
+          for token,label in [('var features =','pitch'),('if !cached {','features'),('guard samples.count','synth')]:
+              s=s.replace(token,'print("CUMULATIVE '+label+'",clock.systemUptime-start)\n        '+token)
+          p.write_text(s)
+          p=Path("main.swift")
+          s=p.read_text().split('let long =')[0]
+          p.write_text(s+'''
+          func save(_ v:[Float],_ name:String) throws {
+              try v.withUnsafeBytes { try Data($0).write(to:URL(fileURLWithPath:name+".raw")) }
+          }
+          try save(y,"swift")
+          try save(expected,"python")
+          try save(speech,"source")
+          let same = try engine.convert(source:speech,reference:speech){ print($0) }
+          try save(same,"self")
+          let warm = try engine.convert(source:speech,reference:speech,full:false){ print($0) }
+          try save(warm,"contour")
+          } catch { print(error); exit(1) }
+          ''')
+          PY
+      - name: Compile macOS test from the same Swift engine
+        run: |
+          set -eu
+          cd RVCLab
+          lib="$PWD/ort/runtimes/osx-arm64/native"
+          ln -s libonnxruntime.dylib "$lib/libonnxruntime.1.22.0.dylib"
+          clang++ -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
+          swiftc -O -import-objc-header Bridge.h main.swift RVCEngine.swift Reference.swift Bridge.o -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../RVCCheck
+          otool -L ../RVCCheck
+      - uses: actions/download-artifact@v4
+        with:
+          name: SparcGraphs
+          path: Models
+          run-id: 50488803968
+          github-token: ${{ github.token }}
+      - run: ./RVCCheck "$PWD/Models"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q numpy
+          python - <<'PY'
+          import numpy as np
+          def read(k):
+              x=np.fromfile(k+'.raw','<f4').astype(float)[:-320]
+              print(k,'peak rms clipped',abs(x).max(),x.std(),np.mean(abs(x)>=.999))
+              return x/x.std()
+          def compare(a,b):
+              x,y=map(read,[a,b])
+              spec=lambda z:abs(np.fft.rfft(np.lib.stride_tricks.sliding_window_view(z,512)[::160]*np.hanning(512)))
+              u,v=map(spec,[x,y])
+              print(a,b,'correlation, STFT relative error, log magnitude MAE dB',np.corrcoef(x,y)[0,1],np.linalg.norm(u-v)/np.linalg.norm(v),np.mean(abs(20*np.log10((u+.01)/(v+.01)))))
+          compare('swift','python')
+          compare('self','source')
+          compare('self','contour')
+          PY
