@@ -19,7 +19,7 @@ enum VoiceProfile {
     static let size = 5 * rate
     static let padded = 431 * 256
 
-    static func fromFile(_ url: URL, phrase: Bool = false) throws -> [Float] {
+    static func fromFile(_ url: URL, phrase: Bool = false, seconds: Int = 5) throws -> [Float] {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
@@ -69,9 +69,10 @@ enum VoiceProfile {
             values = Array(UnsafeBufferPointer(start:data, count:min(Int(dest.frameLength),30*rate)))
         }
         if phrase {
-            var first = Array(values.prefix(size))
-            first += Array(repeating: 0, count: size - first.count)
-            return try select(first)
+            let n = seconds == 15 && values.count > size + 512 ? 3*size : size
+            var first = Array(values.prefix(n))
+            first += Array(repeating: 0, count: n - first.count)
+            return try phraseSamples(first)
         }
         // Account for fractional resampler delay only after checking source duration.
         if values.count >= 2 * size - 512 && values.count < 2 * size {
@@ -80,6 +81,14 @@ enum VoiceProfile {
         return try select(values, paired: true)
     }
 
+    static func phraseSamples(_ samples: [Float]) throws -> [Float] {
+        if samples.count == size { return try select(samples) }
+        guard samples.count == 3*size, samples.allSatisfy({ $0.isFinite }) else { throw ProfileFailure.invalid }
+        _ = try select(samples)
+        let peak = samples.reduce(Float.zero) { max($0,abs($1)) }
+        let gain = min(6,0.75/max(0.001,peak))
+        return samples.map { $0*gain }
+    }
     static func select(_ values: [Float], paired: Bool = false) throws -> [Float] {
         guard values.count >= size else { throw ProfileFailure.tooShort }
         var best = [Float]()

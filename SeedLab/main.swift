@@ -32,9 +32,29 @@ print("PASS cached repeat", engine.report)
 let changed = try engine.convert(source: signal(161),reference: long,steps: 3) { _ in }
 precondition(engine.report.hasPrefix("Cached") && changed != warm)
 print("PASS new source cached reference",engine.report)
-if CommandLine.arguments.contains("--probe") {
-    do {
-        let candidate = try engine.convert(source: signal(161),reference: long,steps: 3,accelerated: true) { _ in }
-        print("Core ML probe",candidate.count,engine.report)
-    } catch { print("Core ML probe unavailable",error.localizedDescription.prefix(300)) }
+
+let speech = try VoiceProfile.fromFile(URL(fileURLWithPath:"Fixtures/English.wav"),phrase:true)
+let sample = try VoiceProfile.fromFile(URL(fileURLWithPath:"Fixtures/Target.wav"))
+let short = Array(sample.prefix(110250))
+let full = try VoiceProfile.fromFile(URL(fileURLWithPath:"Fixtures/Long.wav"),phrase:true,seconds:15)
+try FileManager.default.createDirectory(atPath:"Check",withIntermediateDirectories:true)
+func save(_ data: [Float],_ key: String) throws {
+    try data.withUnsafeBytes { try Data($0).write(to:URL(fileURLWithPath:"Check/"+key+".f32")) }
 }
+try save(speech,"original")
+for ref in [short,sample] {
+    var results = [[Float]]()
+    for fast in [true,false] {
+        let name = (fast ? "Fast" : "Guided") + String(ref.count/22050)
+        let trial = try engine.convert(source:speech,reference:ref,steps:3,fast:fast) { _ in }
+        let repeatOutput = try engine.convert(source:speech,reference:ref,steps:3,fast:fast) { _ in }
+        print("TIMING",name,engine.report.replacingOccurrences(of:"\n",with:" "))
+        precondition(trial == repeatOutput && !results.contains(trial) && trial != speech)
+        try save(trial,name)
+        results.append(trial)
+    }
+}
+let fifteen = try engine.convert(source:full,reference:short,steps:3,fast:true) { _ in }
+precondition(fifteen.count == 330750 && fifteen != full && fifteen.allSatisfy { $0.isFinite && abs($0)<1 })
+for i in 0..<3 { precondition(fifteen[(i*110250)..<((i+1)*110250)].contains { abs($0)>0.004 }) }
+print("PASS 15 seconds",Levels.check(full,fifteen),engine.report)

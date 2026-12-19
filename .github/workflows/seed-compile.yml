@@ -1,5 +1,5 @@
 name: Seed native compile
-run-name: Seed Test 3 iPhone preview on macOS 26
+run-name: Seed Tiny 4 iPhone preview on macOS 26
 on:
   push:
     paths:
@@ -9,7 +9,23 @@ permissions:
   contents: read
   actions: read
 jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng
+          mkdir Fixtures
+          espeak-ng -v en-us -s 155 -w Fixtures/English.wav "When will you be back? I wanted to ask about your trip."
+          espeak-ng -v en+f3 -s 130 -w Fixtures/Target.wav "The morning was quiet. I walked to the station to catch a train. There was a very large crowd in the square outside the building. I called my sister and told her the news before leaving."
+          espeak-ng -v en-us -s 135 -w Fixtures/Long.wav "Today I woke up early and took the train to the coast. When I reached the station, I could hear the waves crashing on the beach. I walked along the shore until the sun came up. Later I called my friend and told her how beautiful the morning had been."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fixtures
+          path: Fixtures
+          retention-days: 1
   compile:
+    needs: fixtures
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -34,7 +50,7 @@ jobs:
           set -eu
           cd SeedLab
           xcodegen generate
-          xcodebuild -project SeedLab.xcodeproj -scheme SeedLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project SeedLab.xcodeproj -scheme SeedLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.tiny4preview CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/SeedLab.app ../Payload/
           cp ort/LICENSE* ../Payload/SeedLab.app/ || true
@@ -52,29 +68,67 @@ jobs:
         with:
           name: SeedCPU
           path: Models
-          run-id: 49620993831
+          run-id: 50471557862
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: Fixtures
+          path: Fixtures
       - name: Run native inference and check unsigned package
         run: |
           set -eu
           /usr/bin/time -l ./SeedCheck "$PWD/Models" --probe
           app=Payload/SeedLab.app
-          for file in Content.onnx Profile.onnx Step.onnx Step10.onnx Decode.onnx noise.bin; do
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/Plachtaa/seed-vc/51383efd921027683c89e5348211d93ff12ac2a8/LICENSE -o "$app/SeedVC-License.txt"
+          echo "Seed-VC Tiny from Plachtaa/seed-vc (GPL v3), adapted to fixed-window ONNX and single-pass inference. Source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > "$app/SeedVC-Notice.txt"
+          for file in Content.onnx Profile.onnx Step.onnx Step10.onnx Fast.onnx Fast10.onnx Decode.onnx noise.bin; do
             test -s "Models/$file"
             cp "Models/$file" "$app/"
             cmp "Models/$file" "$app/$file"
           done
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.seedlabpreview
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.tiny4preview
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/SeedLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-Seed-Test3-unsigned.ipa Payload
-          unzip -tq VoiceShift-Seed-Test3-unsigned.ipa
+          zip -qr VoiceShift-Seed-Tiny4-unsigned.ipa Payload
+          unzip -tq VoiceShift-Seed-Tiny4-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-Seed-Test3-unsigned
-          path: VoiceShift-Seed-Test3-unsigned.ipa
+          name: VoiceShift-Seed-Tiny4-unsigned
+          path: VoiceShift-Seed-Tiny4-unsigned.ipa
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Check
+          path: Check
+          retention-days: 1
+  transcripts:
+    needs: compile
+    runs-on: ubuntu-latest
+    env:
+      HF_HUB_DISABLE_XET: "1"
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Check
+          path: Check
+      - run: |
+          pip install faster-whisper==1.1.1 scipy 'huggingface-hub>=0.30,<1'
+          python -u - <<'PY'
+          from faster_whisper import WhisperModel
+          from pathlib import Path
+          from scipy.signal import resample_poly
+          import numpy as np
+          model=WhisperModel("small",device="cpu",compute_type="int8",cpu_threads=3)
+          for path in sorted(Path("Check").glob("*.f32")):
+              x=resample_poly(np.fromfile(path,dtype="<f4"),320,441)
+              segments,_=model.transcribe(x,language="en",beam_size=3,temperature=0,condition_on_previous_text=False)
+              print("TRANSCRIPT",path.stem," ".join(s.text for s in segments))
+          PY
