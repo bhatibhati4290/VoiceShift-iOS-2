@@ -1,6 +1,8 @@
 #include "Bridge.h"
 #include "onnxruntime_cxx_api.h"
 #include <string>
+#include <vector>
+#include <fstream>
 #include <cstring>
 #include <stdexcept>
 static thread_local std::string message;
@@ -13,6 +15,25 @@ void *seed_open(const char *path) {
         opts.DisableCpuMemArena();
         opts.AddConfigEntry("session.disable_prepacking","1");
         opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
+        // Byte planes let ZIP compress floating point weights without quantization.
+        const std::string packed=std::string(path)+".planes";
+        std::ifstream stream(packed,std::ios::binary | std::ios::ate);
+        if(stream){
+            auto n=stream.tellg();
+            if(n<=0 || n>220000000)throw std::runtime_error("Invalid packed model length");
+            stream.seekg(0);
+            std::vector<unsigned char> bytes(static_cast<size_t>(n)), block(1048576);
+            size_t offset=0;
+            while(offset<bytes.size()){
+                size_t amount=std::min(block.size(),bytes.size()-offset);
+                if(!stream.read(reinterpret_cast<char*>(block.data()),amount))throw std::runtime_error("Cannot read bundled model");
+                size_t index=0;
+                for(size_t lane=0;lane<4;lane++)
+                    for(size_t j=lane;j<amount;j+=4) bytes[offset+j]=block[index++];
+                offset+=amount;
+            }
+            return new Ort::Session(env,bytes.data(),bytes.size(),opts);
+        }
         return new Ort::Session(env, path, opts);
     } catch (const std::exception& e) { message=e.what(); return nullptr; }
 }

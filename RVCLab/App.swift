@@ -2,66 +2,6 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
-import CryptoKit
-private final class DownloadMeter: NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
-    let update:@Sendable (Int64)->Void
-    init(_ f:@escaping @Sendable (Int64)->Void){ update=f }
-    func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didFinishDownloadingTo location:URL){}
-    func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didWriteData bytesWritten:Int64,totalBytesWritten:Int64,totalBytesExpectedToWrite:Int64){
-        if totalBytesWritten/4000000 != (totalBytesWritten-bytesWritten)/4000000 {update(totalBytesWritten)}
-    }
-}
-@MainActor private final class Pack:ObservableObject {
-    static let root=URL.applicationSupportDirectory.appendingPathComponent("XVC-1200-v1",isDirectory:true)
-    @Published var ready=RVCEngine.names.allSatisfy { FileManager.default.fileExists(atPath:Pack.root.appendingPathComponent($0+".onnx").path) }
-    @Published var info="Wi-Fi recommended · allow 3 GB free. Keep this screen open."
-    @Published var active=false
-    private var task:Task<Void,Never>?
-    func cancel(){task?.cancel()}
-    func install(){
-        guard !active else {return}
-        active=true
-        task=Task {
-            defer {active=false}
-            do{
-                var root=Self.root
-                try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
-                var attr=URLResourceValues()
-                attr.isExcludedFromBackup=true
-                try root.setResourceValues(attr)
-                let data=try Data(contentsOf:Bundle.main.bundleURL.appendingPathComponent("hashes.json"))
-                let hashes=try JSONDecoder().decode([String:String].self,from:data)
-                for (i,name) in RVCEngine.names.enumerated(){
-                    try Task.checkCancellation()
-                    let file=name+".onnx", dest=root.appendingPathComponent(file)
-                    if FileManager.default.fileExists(atPath:dest.path){continue}
-                    let label="File \(i+1) of 5"
-                    info=label+" · connecting"
-                    let meter=DownloadMeter { bytes in
-                        Task { @MainActor in if self.active && self.info.hasPrefix(label) { self.info=label+" · \(bytes/1000000) MB" } }
-                    }
-                    let url=URL(string:"https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/"+file)!
-                    let (tmp,response)=try await URLSession.shared.download(from:url,delegate:meter)
-                    guard (response as? HTTPURLResponse)?.statusCode==200 else {throw XError("Download unavailable. Retry on Wi-Fi.")}
-                    info="Checking "+label
-                    let digest=try await Task.detached {
-                        let handle=try FileHandle(forReadingFrom:tmp)
-                        defer {try? handle.close()}
-                        var hash=SHA256()
-                        while let block=try handle.read(upToCount:4194304), !block.isEmpty {hash.update(data:block)}
-                        return hash.finalize().map{String(format:"%02x",$0)}.joined()
-                    }.value
-                    guard digest==hashes[file] else {throw XError("Model verification failed. Retry setup.")}
-                    try FileManager.default.moveItem(at:tmp,to:dest)
-                }
-                ready=true
-                info="Ready"
-            }catch{info="Setup stopped. Completed files kept. "+error.localizedDescription}
-        }
-    }
-}
-
-
 private struct ReferencePicker: UIViewControllerRepresentable {
     let finish: (URL?) -> Void
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
@@ -274,7 +214,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
 
     func convert() {
         guard !busy, let source, let reference else { return }
-        let dir = Pack.root
+        let dir = Bundle.main.bundleURL
         let id = generation, boosted = lift, base = full
         let selected = multi ? reference : Array(reference.prefix(80000))
         if model == nil { model = try? RVCEngine(dir) }
@@ -347,25 +287,12 @@ private enum ProbeError: Error { case capture, invalidAudio }
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var phase
-    @StateObject private var pack = Pack()
     @StateObject private var lab = Lab()
     @State private var picking = false
     @State private var target = false
     var body: some View {
         NavigationStack {
             List {
-                if !pack.ready {
-                    Section("One-time setup") {
-                        Text(pack.info)
-                        if pack.active {
-                            ProgressView()
-                            Button("Cancel download") {pack.cancel()}
-                        } else {
-                            Button("Download X-VC models · 2.3 GB") {pack.install()}
-                        }
-                        Text("Downloads from Hugging Face. Your audio stays on this device.").font(.footnote)
-                    }
-                }
                 Section {
                     HStack {
                         if lab.busy { ProgressView() }
@@ -381,7 +308,7 @@ struct ContentView: View {
                     if lab.audio != nil {
                         Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("X-VC 1 · Compare audio") }
+                } header: { Text("X-VC 1 · Offline · Compare audio") }
                 Section("1   Target voice") {
 
                     Button("Import reference", systemImage: "folder") { target = true; picking = true }
@@ -409,12 +336,12 @@ struct ContentView: View {
                     Toggle("Smooth joins",isOn:$lab.full)
                     Text("Compare both settings on the same recording if you hear glitches. Keep the app open.").font(.footnote)
                     Button("Convert on iPhone", systemImage: "wand.and.stars") { lab.convert() }
-                        .disabled(!pack.ready || lab.reference == nil || lab.source == nil)
+                        .disabled(lab.reference == nil || lab.source == nil)
                 }.disabled(lab.busy)
                 Section {
                     Button("Stop and clear all audio", role: .destructive) { lab.clear() }
                 } footer: {
-                    Text("No uploads or saved profiles. Leaving the app clears audio and cached speech features. X-VC · FluffyVoices Polish fine-tune. An active model operation can take a moment to stop.")
+                    Text("All five models included. No uploads or saved profiles. Leaving the app clears audio and cached speech features. X-VC · FluffyVoices Polish fine-tune. An active model operation can take a moment to stop.")
                 }
             }.navigationTitle("VoiceShift X-VC")
         }
