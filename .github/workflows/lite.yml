@@ -1,0 +1,38 @@
+name: StreamVC Lite checkpoint validation
+on:
+  push:
+    paths: ['.github/workflows/lite.yml','tools/lite.py']
+permissions:
+  contents: read
+jobs:
+  lite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install gdown==5.2.0
+          python - <<'PY'
+          import gdown, pathlib, hashlib
+          urls=gdown.download_folder(id="1auLt2tjZ7qQE5Nn2I9tqNPXsRhVIoikv",skip_download=True)
+          for file in urls:
+              print("MODEL",file.id,file.path)
+              if "lite" in file.path.lower() and pathlib.Path(file.path).name.startswith("g_"):
+                  gdown.download(id=file.id,output="weights.pt")
+                  print("SHA",hashlib.sha256(open("weights.pt","rb").read()).hexdigest())
+          assert pathlib.Path("weights.pt").exists()
+          PY
+      - run: |
+          pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          python - <<'PY'
+          import torch
+          ck=torch.load("weights.pt",map_location="cpu",weights_only=True)
+          print("KEYS",list(ck))
+          for k in ["encoder","generator"]:
+              print("PASS",k,len(ck[k]),sum(v.numel() for v in ck[k].values()))
+          PY
