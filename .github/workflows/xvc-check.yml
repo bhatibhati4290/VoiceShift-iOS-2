@@ -1,0 +1,46 @@
+name: XVC cross-check
+on:
+  push:
+    paths: ['.github/workflows/xvc-check.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -eu
+          swiftc --version
+          sudo apt-get update -qq
+          sudo apt-get install -y libopenblas-dev
+          cd RVCLab
+          curl -fsSL --retry 3 https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-linux-x64-1.22.0.tgz | tar xz
+          lib="$PWD/onnxruntime-linux-x64-1.22.0"
+          sed -i 's@Accelerate/Accelerate.h@cblas.h@' Bridge.cpp
+          clang++ -std=c++17 -O2 -I"$lib/include" -c Bridge.cpp -o Bridge.o
+          swiftc -O -import-objc-header Bridge.h main.swift RVCEngine.swift Bridge.o -lstdc++ -lopenblas -L "$lib/lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib/lib" -o ../RVCCheck
+      - uses: actions/download-artifact@v4
+        with:
+          name: XVCFixtures
+          path: Models
+          run-id: 50510745956
+          github-token: ${{ github.token }}
+      - name: Run native inference and check unsigned package
+        run: |
+          set -eu
+          python3 -u - <<'PY'
+          import json,subprocess,hashlib,os
+          os.chdir('Models')
+          for file,expected in json.load(open('hashes.json')).items():
+              print('Downloading',file)
+              subprocess.run(['curl','-fsSL','--retry','3','--max-time','480','https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/'+file,'-o',file],check=True)
+              h=hashlib.sha256()
+              with open(file,'rb') as f:
+                  for block in iter(lambda:f.read(4194304),b''): h.update(block)
+              assert h.hexdigest()==expected
+          PY
+          OPENBLAS_NUM_THREADS=2 /usr/bin/time -v ./RVCCheck "$PWD/Models"
