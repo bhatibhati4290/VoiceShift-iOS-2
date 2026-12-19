@@ -1,5 +1,5 @@
 name: RVC native compile
-run-name: RVC 5 detector comparison 3 on macOS 26
+run-name: RVC 5 RMVPE and YIN on macOS 26
 on:
   push:
     paths:
@@ -9,6 +9,38 @@ permissions:
   contents: read
   actions: read
 jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      OMP_NUM_THREADS: '2'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '180'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==1.26.4 scipy transformers==4.46.3 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0 faiss-cpu==1.9.0 requests
+          git init rvc
+          git -C rvc fetch --depth 1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 9f2f0559e6932c10c48642d404e7d2e771d9db43
+          git -C rvc checkout --detach FETCH_HEAD
+          cp tools/export_rvc.py rvc/
+          cd rvc
+          mkdir Models
+          cp LICENSE* Models/
+          curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o Models/Apache.txt
+          python -u export_rvc.py
+          curl -fsSL --retry 2 https://raw.githubusercontent.com/auspicious3000/contentvec/main/LICENSE -o Models/ContentVec-License.txt || curl -fsSL --retry 2 https://raw.githubusercontent.com/auspicious3000/contentvec/master/LICENSE -o Models/ContentVec-License.txt
+      - run: mv rvc/Models Models
+      - uses: actions/cache/save@v4
+        with:
+          path: Models
+          key: voices-${{ github.run_id }}-${{ github.run_attempt }}
   fixtures:
     env:
       OMP_NUM_THREADS: "2"
@@ -46,7 +78,7 @@ jobs:
           path: Fixtures
           key: rvc5-inputs-${{ github.run_id }}-${{ github.run_attempt }}
   compile:
-    needs: fixtures
+    needs: [fixtures, convert]
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -85,12 +117,11 @@ jobs:
           clang++ -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
           swiftc -O -import-objc-header Bridge.h main.swift RVCEngine.swift Reference.swift Bridge.o -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../RVCCheck
           otool -L ../RVCCheck
-      - uses: actions/download-artifact@v4
+      - uses: actions/cache/restore@v4
         with:
-          name: RVCGraphs
           path: Models
-          run-id: 49858438845
-          github-token: ${{ github.token }}
+          key: voices-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
         with:
           path: Fixtures
@@ -115,34 +146,17 @@ jobs:
           du -h "$app"/*
           zip -qr VoiceShift-RVC-5-unsigned.ipa Payload
           unzip -tq VoiceShift-RVC-5-unsigned.ipa
-      - run: mkdir Package && cp VoiceShift-RVC-5-unsigned.ipa Package/
-      - uses: actions/cache/save@v4
+      - uses: actions/upload-artifact@v4
         with:
-          path: Package
-          key: rvc5-ipa-${{ github.run_id }}-${{ github.run_attempt }}
+          name: VoiceShift-RVC-5-unsigned
+          path: VoiceShift-RVC-5-unsigned.ipa
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
       - uses: actions/cache/save@v4
         with:
           path: Check
           key: rvc5-samples-${{ github.run_id }}-${{ github.run_attempt }}
-  draft:
-    needs: compile
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/cache/restore@v4
-        with:
-          path: Package
-          key: rvc5-ipa-${{ github.run_id }}-${{ github.run_attempt }}
-          fail-on-cache-miss: true
-      - name: Store unsigned IPA as unpublished draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -eu
-          sha256sum Package/*.ipa
-          gh release create "rvc5-preview-$GITHUB_RUN_ID" Package/VoiceShift-RVC-5-unsigned.ipa --draft --target "$GITHUB_SHA" --title "VoiceShift RVC 5 · RMVPE vs YIN" --notes "Unsigned iPhone preview. Local five-second conversion only."
   intelligibility:
     needs: compile
     runs-on: ubuntu-latest
