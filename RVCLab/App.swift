@@ -90,13 +90,13 @@ private enum ProbeError: Error { case capture, invalidAudio }
 @MainActor private final class Lab: ObservableObject {
     @Published var busy = false
     @Published var status = "Record or import a short phrase"
-    @Published var duration = 15
+    @Published var duration = 5
     @Published var reference: [Float]?
     @Published var referenceName = ""
     private var model: RVCEngine?
     @Published var lift = true
     @Published var full = true
-    @Published var multi = true
+    @Published var multi = false
     @Published var diagnostics = ""
     @Published var source: [Float]?
     @Published var audio: [Float]?
@@ -220,7 +220,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         if model == nil { model = try? RVCEngine(dir) }
         guard let runner = model else { status = "Cannot load model"; return }
         busy = true
-        status = base ? "Preparing Base" : "Preparing Lite"
+        status = base ? "Matching pitch range" : "Keeping expression"
         audio = nil
         result = ""
         let job = Task.detached(priority: .userInitiated) {
@@ -297,11 +297,11 @@ struct ContentView: View {
                     if lab.audio != nil {
                         Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("StreamVC 2 · Clip test") }
+                } header: { Text("SPARC 1 · Clip test") }
                 Section("1   Target voice") {
-                    Picker("Model", selection: $lab.full) {
-                        Text("Base · 320 ms").tag(true)
-                        Text("Lite · 160 ms").tag(false)
+                    Picker("Pitch", selection: $lab.full) {
+                        Text("Match range").tag(true)
+                        Text("Keep contour").tag(false)
                     }.pickerStyle(.segmented)
                     Button("Import reference", systemImage: "folder") { target = true; picking = true }
                     if let voice = lab.reference {
@@ -325,16 +325,16 @@ struct ContentView: View {
                     Text("Convert again to apply changes. Lift raises softer sections by up to 6 dB before conversion.").font(.footnote)
                 }.disabled(lab.busy)
                 Section("3   Convert") {
-                    Text("Switch models and convert the same take to compare. Late counts show chunks that took longer to process than their duration.").font(.footnote)
+                    Text("Match range follows the reference pitch range. Keep contour shifts your pitch by a constant ratio. Convert the same phrase twice to compare.").font(.footnote)
                     Button("Convert on iPhone", systemImage: "wand.and.stars") { lab.convert() }
                         .disabled(lab.reference == nil || lab.source == nil)
                 }.disabled(lab.busy)
                 Section {
                     Button("Stop and clear all audio", role: .destructive) { lab.clear() }
                 } footer: {
-                    Text("Only converted speech plays. No uploads or saved profiles. Leaving the app clears audio and cached speech features. PSI Lab, Texas A&M · SpeechBrain speaker encoders. An active model operation can take a moment to stop.")
+                    Text("Only converted speech plays. No uploads or saved profiles. Leaving the app clears audio and cached speech features. Berkeley SPARC · WavLM · CREPE. An active model operation can take a moment to stop.")
                 }
-            }.navigationTitle("VoiceShift Stream")
+            }.navigationTitle("VoiceShift SPARC")
         }
         .fullScreenCover(isPresented: $picking) {
             ReferencePicker { url in
