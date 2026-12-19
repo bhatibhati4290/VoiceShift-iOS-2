@@ -1,0 +1,44 @@
+name: Voice model feasibility
+on:
+  push:
+    paths: ['.github/workflows/xvc-window.yml']
+permissions: {}
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q onnxruntime==1.22.0 numpy
+          curl -fsSL https://raw.githubusercontent.com/Berkeley-Speech-Group/RT-VC/main/README.md | head -60 || true
+          python -u - <<'PY'
+          import numpy as np, onnxruntime as ort, time, json, urllib.request as u,subprocess,hashlib
+          repo='JohnBlvck/FluffyVoices'
+          info=json.load(u.urlopen('https://huggingface.co/api/models/'+repo+'?blobs=true'))
+          print('revision',info['sha'])
+          for name in ['converter_480','sac_decoder','sac_encoder']:
+              try:
+                  f=name+'.onnx'
+                  item=next(i for i in info['siblings'] if i['rfilename']==f)
+                  subprocess.run(['curl','-fsSL','--retry','2','--max-time','190','https://huggingface.co/'+repo+'/resolve/'+info['sha']+'/'+f,'-o',f],check=True)
+                  with open(f,'rb') as h: assert hashlib.file_digest(h,'sha256').hexdigest()==item['lfs']['sha256']
+                  opt=ort.SessionOptions()
+                  opt.intra_op_num_threads=2
+                  opt.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+                  net=ort.InferenceSession(f,opt,providers=['CPUExecutionProvider'])
+                  print('GRAPH',name,[(i.name,i.type,i.shape) for i in net.get_inputs()+net.get_outputs()])
+                  args={}
+                  for i in net.get_inputs():
+                      shape=[d if isinstance(d,int) else (1 if k==0 else ({'speech_tokens':6,'source_latents':24,'latents':24,'frame_condition':250}.get(i.name,7680))) for k,d in enumerate(i.shape)]
+                      args[i.name]=np.ones(shape,dtype={'tensor(int64)':np.int64,'tensor(float)':np.float32,'tensor(int32)':np.int32,'tensor(bool)':bool}[i.type])
+                  print('INPUT',[(k,v.shape) for k,v in args.items()])
+                  for _ in range(4):
+                      start=time.perf_counter()
+                      out=net.run(None,args)
+                      print('TIME',name,time.perf_counter()-start,[a.shape for a in out])
+                  del net
+              except Exception as e: print('PROBE ERROR',str(e)[:380])
+          PY
