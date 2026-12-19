@@ -1,0 +1,36 @@
+name: Inspect original XVC model storage
+on:
+  push:
+    paths: ['.github/workflows/xvc-storage.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -u - <<'PY'
+          import json,urllib.request as u,subprocess,torch,hashlib,collections,zipfile
+          repo='chenxie95/X-VC'
+          info=json.load(u.urlopen('https://huggingface.co/api/models/'+repo+'?blobs=true'))
+          item=next(x for x in info['siblings'] if x['rfilename']=='xvc.pt')
+          print('REV',info['sha'],item)
+          subprocess.run(['curl','-fsSL','--retry','3','https://huggingface.co/'+repo+'/resolve/'+info['sha']+'/xvc.pt','-o','xvc.pt'],check=True)
+          with open('xvc.pt','rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==item['lfs']['sha256']
+          print('TENSORS',len(zipfile.ZipFile('xvc.pt').namelist()))
+          with torch.serialization.safe_globals([]):
+              d=torch.load('xvc.pt',weights_only=True,map_location='meta',mmap=True)
+          print('KEYS',list(d)[:8])
+          def report(d,root=''):
+              sizes=collections.Counter()
+              for k,v in d.items():
+                  if isinstance(v,torch.Tensor):
+                      sizes['.'.join(str(k).split('.')[:2])]+=v.numel()*v.element_size()
+                  elif isinstance(v,dict) and len(root)<55: report(v,root+'.'+str(k))
+              if sizes: print('SIZE',root,sum(sizes.values()),sizes.most_common(10))
+          report(d)
+          PY
