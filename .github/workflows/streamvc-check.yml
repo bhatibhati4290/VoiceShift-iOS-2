@@ -1,0 +1,32 @@
+name: StreamVC model availability
+on:
+  push:
+    branches: [experiment/streamvc-checkpoints]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check public model listings and released weights without executing third-party code
+        run: |
+          python3 - <<'PY'
+          import json,urllib.request,re
+          def get(url):
+              try:
+                  return json.load(urllib.request.urlopen(url,timeout=20))
+              except Exception as exc:
+                  print("Lookup failed",url,exc)
+                  return []
+          for term in ["streamvc","stream-vc","stream_vc"]:
+              for model in get("https://huggingface.co/api/models?search="+term+"&full=true"):
+                  print("HF",model['id'],[s['rfilename'] for s in model.get("siblings",[])][:30])
+          for repo in ["yuval-reshef/StreamVC","SteamVC/StreamVC_model","PriyankaLogasubramanian/StreamVc_Project","chen-ming-yang/StreamVC","paraskalyan/StreamVC","Miracyan/streamvc","PSI-TAMU/streamVC","DiaSird/StreamVC","misumisumi/streamvc-pytorch"]:
+              base="https://api.github.com/repos/"+repo
+              tree=get(base+"/git/trees/HEAD?recursive=1")
+              if tree:
+                  print("TREE",repo,[(f["path"],f.get("size")) for f in tree["tree"] if f.get('size',0)>2000000 or re.search(r'\.(pt|onnx|pth|ckpt|safetensors|tflite)$',f["path"])][:30])
+              for release in get(base+"/releases"):
+                  print("RELEASE",repo,release["tag_name"],[a['name'] for a in release["assets"]][:20])
+          PY
