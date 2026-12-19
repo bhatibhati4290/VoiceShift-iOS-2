@@ -242,6 +242,11 @@ private enum ProbeError: Error { case capture, invalidAudio }
             } catch { if generation == id { status = error.localizedDescription } }
         }
     }
+    func listen(_ samples:[Float]?, _ label:String) {
+        guard !busy, let samples else { return }
+        status = label
+        startPlayback(Array(samples.prefix(240000)))
+    }
     func play() {
         guard !busy, let audio else { return }
         status = "Playing converted clip"
@@ -294,10 +299,16 @@ struct ContentView: View {
                         Text(lab.status).font(.headline)
                     }
                     if !lab.result.isEmpty { Text(lab.result).monospacedDigit() }
+                    if lab.reference != nil {
+                        Button("Play reference · 5 s") { lab.listen(lab.reference.map { Array($0.prefix(80000)) }, "Playing reference") }.disabled(lab.busy)
+                    }
+                    if lab.source != nil {
+                        Button("Play original clip") { lab.listen(lab.source, "Playing original") }.disabled(lab.busy)
+                    }
                     if lab.audio != nil {
                         Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("SPARC 1 · Clip test") }
+                } header: { Text("SPARC 2 · Compare audio") }
                 Section("1   Target voice") {
                     Picker("Pitch", selection: $lab.full) {
                         Text("Match range").tag(true)
@@ -332,7 +343,7 @@ struct ContentView: View {
                 Section {
                     Button("Stop and clear all audio", role: .destructive) { lab.clear() }
                 } footer: {
-                    Text("Only converted speech plays. No uploads or saved profiles. Leaving the app clears audio and cached speech features. Berkeley SPARC · WavLM · CREPE. An active model operation can take a moment to stop.")
+                    Text("No uploads or saved profiles. Leaving the app clears audio and cached speech features. Berkeley SPARC · WavLM · YIN. An active model operation can take a moment to stop.")
                 }
             }.navigationTitle("VoiceShift SPARC")
         }

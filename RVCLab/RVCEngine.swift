@@ -33,48 +33,45 @@ final class RVCEngine {
         return output
     }
 
-    private func track(_ net: Net, _ audio: [Float]) throws -> ([Float],[Float]) {
-        let padded = Array(repeating:Float.zero,count:512) + audio + Array(repeating:Float.zero,count:512)
-        var scores = [Float]()
-        for k in stride(from:0,to:500,by:25) {
-            var batch = [Float]()
-            for i in k..<k+25 {
-                let frame = padded[i*160..<i*160+1024]
-                let mean = frame.reduce(0,+)/1024
-                let centered = frame.map { $0-mean }
-                let sd = max(1e-6,sqrt(centered.reduce(Float.zero){ $0+$1*$1 }/1023))
-                batch += centered.map { $0/sd }
-            }
-            let probs = try run(net,batch,capacity:9000)
-            guard probs.count == 9000 else { throw ProfileFailure.invalid }
-            scores += probs
-        }
-        let bins = 39...246
-        var prev = [Float](repeating:0,count:360)
-        var links = [Int](repeating:0,count:scores.count)
-        for i in 0..<500 {
-            var next = prev
-            for j in bins {
-                var best = -Float.infinity
-                for h in max(39,j-11)...min(246,j+11) {
-                    let val = prev[h]+log(Float(12-abs(j-h))/12)
-                    if val > best { best = val; links[i*360+j] = h }
+    private func track(_ audio:[Float]) throws -> ([Float],[Float]) {
+        let x = [Float](repeating:0,count:512)+audio+[Float](repeating:0,count:512)
+        var pitches=[Float](), weights=[Float]()
+        var previous:Float=150
+        for frame in 0..<250 {
+            try Task.checkCancellation()
+            let start=frame*320+112
+            var d=[Float](repeating:1,count:270)
+            var sum:Float=0
+            for lag in 1...268 {
+                var diff:Float=0
+                for k in start..<start+512 {
+                    let v=x[k]-x[k+lag]
+                    diff += v*v
                 }
-                next[j] = best+scores[i*360+j]
+                sum += diff
+                if sum>1e-8 { d[lag]=diff*Float(lag)/sum }
             }
-            prev = next
+            var best=30
+            for lag in 30...267 {
+                if d[lag]<d[best] { best=lag }
+                if d[lag]<0.15 && d[lag]<=d[lag+1] { best=lag; break }
+            }
+            let a=d[best-1], b=d[best], c=d[best+1]
+            let frac=max(-0.5,min(0.5,0.5*(a-c)/max(1e-6,a+c-2*b)))
+            let hz=16000/(Float(best)+frac)
+            if b<0.4 { previous=hz }
+            pitches.append(previous)
+            weights.append(max(0,1-b)*max(0,1-b))
         }
-        var j = bins.max { prev[$0]<prev[$1] }!
-        var hz = [Float](repeating:0,count:500), weights = hz
-        for i in (0..<500).reversed() {
-            weights[i] = scores[i*360+j]
-            hz[i] = 10*pow(2,(1997.3794+Float(j)*20)/1200)
-            j = links[i*360+j]
+        // Suppress isolated octave jumps without flattening sustained pitch changes.
+        let raw=pitches
+        for i in 1..<(raw.count-1) {
+            let lo=min(raw[i-1],raw[i+1]), hi=max(raw[i-1],raw[i+1])
+            if hi < lo*1.15 && (raw[i] > hi*1.55 || raw[i] < lo*0.65) {
+                pitches[i]=(lo+hi)*0.5
+            }
         }
-        func pairs(_ v:[Float]) -> [Float] {
-            stride(from:0,to:500,by:2).map { (v[$0]+v[$0+1])*0.5 }
-        }
-        return (pairs(hz),pairs(weights))
+        return (pitches,weights)
     }
 
     private var previous = [Float]()
@@ -101,12 +98,13 @@ final class RVCEngine {
         for offset in starts { windows.append(Array(source[offset..<offset+80000])) }
         var tracks = [([Float],[Float])]()
         do {
-            let pitch = try session("Pitch")
+            
             for i in windows.indices {
                 progress("Tracking pitch \(i+1) of \(windows.count)")
-                tracks.append(try track(pitch,windows[i]))
+                tracks.append(try track(windows[i]))
             }
         }
+        let tracked = clock.systemUptime
         var features = [[Float]]()
         do {
             let net = try session("Features")
@@ -128,6 +126,7 @@ final class RVCEngine {
             previous = reference
         }
         let original = try stats(tracks.dropFirst(count).flatMap{$0.0},tracks.dropFirst(count).flatMap{$0.1})
+        let analyzed = clock.systemUptime
         let synth = try session("Synth")
         var art = embedding
         for t in 0..<(source.count/320-1) {
@@ -151,6 +150,7 @@ final class RVCEngine {
         let output = samples.map { $0*gain }
         guard output != source, output != reference else { throw ProfileFailure.invalid }
         report = String(format:"SPARC · %.2f s total · %.2f× clip length",clock.systemUptime-start,(clock.systemUptime-start)*16000/Double(source.count)) + (cached ? " · Cached voice" : " · New voice")
+        report += String(format:"\nPitch %.2fs · Analysis %.2fs · Synthesis %.2fs",tracked-start,analyzed-tracked,clock.systemUptime-analyzed)
         return output
     }
 }
