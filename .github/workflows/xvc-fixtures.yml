@@ -1,0 +1,104 @@
+name: XVC speech test
+on:
+  push:
+    paths: ['.github/workflows/xvc-fixtures.yml']
+permissions: {}
+jobs:
+  speech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng
+          pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy==1.26.4 scipy librosa==0.10.2.post1 soundfile onnxruntime==1.22.0
+          python -u - <<'PY'
+          import torch,torchaudio as ta,numpy as np,onnxruntime as ort,time,subprocess,hashlib,json,urllib.request as u
+          import scipy.signal as sig,resource
+          torch.set_num_threads(2)
+          repo='JohnBlvck/FluffyVoices'
+          info=json.load(u.urlopen('https://huggingface.co/api/models/'+repo+'?blobs=true'))
+          assert info['sha']=='5a88e1c317324f2cf34bfc047e17ef06350eef80'
+          names=['speaker_encoder','semantic_tokenizer_1200','sac_encoder','converter_1200','sac_decoder']
+          meta={i['rfilename']:i['lfs']['sha256'] for i in info['siblings'] if i['rfilename'] in [n+'.onnx' for n in names]}
+          print('HASHES',meta)
+          assert len(meta)==5
+          json.dump(meta,open('hashes.json','w'))
+          opt=ort.SessionOptions()
+          opt.intra_op_num_threads=2
+          opt.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+          def model(name):
+              f=name+'.onnx'
+              item=next(i for i in info['siblings'] if i['rfilename']==f)
+              subprocess.run(['curl','-fsSL','--retry','3','https://huggingface.co/'+repo+'/resolve/'+info['sha']+'/'+f,'-o',f],check=True)
+              with open(f,'rb') as h: assert hashlib.file_digest(h,'sha256').hexdigest()==item['lfs']['sha256']
+              net=ort.InferenceSession(f,opt,providers=['CPUExecutionProvider'])
+              print('GRAPH',name,[(i.name,i.type,i.shape) for i in net.get_inputs()+net.get_outputs()])
+              return lambda *xs:net.run(None,dict(zip([i.name for i in net.get_inputs()],xs)))[0]
+          def clean(x):
+              y=sig.sosfilt(sig.butter(2,40,fs=16000,btype='highpass',output='sos'),x).astype('f')
+              return .85*y/max(abs(y).max(),.001)
+          def say(n,lang,s):
+              if lang=='hi':
+                  subprocess.run(['python','-m','piper','-m','hi_IN-rohan-medium.onnx','-f',n+'.wav','--',s],check=True)
+              else: subprocess.run(['espeak-ng','-v',lang,'-s','146','-w',n+'.wav',s],check=True)
+              x,sr=ta.load(n+'.wav')
+              return clean(ta.functional.resample(x[0],sr,16000).numpy())
+          sp=model('speaker_encoder')
+          def cond(x):
+              t=torch.tensor(x)[None]
+              fb=ta.compliance.kaldi.fbank(t,num_mel_bins=80,sample_frequency=16000,dither=0)
+              emb=sp((fb-fb.mean(0))[None].numpy())
+              mel=ta.transforms.MelSpectrogram(16000,1024,640,320,10,None,n_mels=128,power=1,norm='slaney',mel_scale='slaney')(t)
+              return ta.transforms.AmplitudeToDB('magnitude',80)(mel+1e-9).numpy(),emb
+          import librosa
+          ref=clean(librosa.load(librosa.ex('libri2'),sr=16000,duration=8)[0])
+          target=cond(ref)
+          print('REFERENCE',[(v.shape,v.std()) for v in target])
+          tok=model('semantic_tokenizer_1200')
+          enc=model('sac_encoder')
+          conv=model('converter_1200')
+          dec=model('sac_decoder')
+          mel=ta.transforms.MelSpectrogram(16000,400,400,160,n_mels=128,power=2,norm='slaney',mel_scale='slaney')
+          def chunk(x,ref):
+              m=mel(torch.tensor(x))[...,:120].clamp_min(1e-10).log10()
+              m=(torch.maximum(m,m.max()-8)+4)/4
+              ids=tok(m[None].numpy(),np.ones((1,120),'i'))
+              z=enc(x[None,None])
+              return dec(conv(ids,z,*ref)).flatten()
+          def cos(a,b):
+              return np.dot(a.flatten(),b.flatten())/np.linalg.norm(a)/np.linalg.norm(b)
+          x=np.resize(say('english','en-us','Can you call me tomorrow morning at nine?'),80000)
+          x.tofile('x.raw')
+          ref.tofile('ref.raw')
+          target[0].tofile('mel.raw')
+          target[1].tofile('emb.raw')
+          pad=np.pad(x,(6400,19200))
+          y=np.concatenate([chunk(pad[i:i+19200],target)[6400:16640] for i in range(0,len(x),10240)])[:len(x)]
+          y.tofile('y.raw')
+          with open('filters.bin','wb') as f:
+              for n,w,k,low in [(512,400,80,20),(1024,640,128,10),(400,400,128,0)]:
+                  if n==512:
+                      window=torch.hann_window(w,periodic=False)**.85
+                      bank=ta.compliance.kaldi.get_mel_banks(80,512,16000,20,0,100,-500,1.)[0]
+                      bank=torch.nn.functional.pad(bank,(0,1))
+                      offset=0
+                  else:
+                      window=torch.hann_window(w)
+                      bank=ta.functional.melscale_fbanks(n//2+1,low,8000,k,16000,norm='slaney',mel_scale='slaney').T
+                      offset=(n-w)//2
+                  a=np.fft.rfft(np.eye(n))[offset:offset+w]*window.numpy()[:,None]
+                  np.concatenate([a.real,a.imag],axis=1).astype('f').tofile(f)
+                  bank.numpy().astype('f').tofile(f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: XVCFixtures
+          path: |
+            *.raw
+            filters.bin
+            hashes.json
