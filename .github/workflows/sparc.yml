@@ -1,0 +1,22 @@
+name: Berkeley SPARC check
+on:
+  push:
+    paths: ['tools/sparc.py','.github/workflows/sparc.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy==1.26.4 transformers==4.46.3 huggingface-hub==0.28.1 librosa==0.10.2.post1 torchcrepe==0.0.23 matplotlib soundfile onnx==1.17.0 onnxruntime==1.20.1
+          pip install --no-deps speech-articulatory-coding
+          python -u tools/sparc_test.py
