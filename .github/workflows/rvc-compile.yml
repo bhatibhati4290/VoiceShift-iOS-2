@@ -1,5 +1,5 @@
 name: RVC native compile
-run-name: RVC 5 RMVPE and YIN on macOS 26
+run-name: RVC 6 custom tone and 15 seconds on macOS 26
 on:
   push:
     paths:
@@ -29,7 +29,7 @@ jobs:
           git init rvc
           git -C rvc fetch --depth 1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 9f2f0559e6932c10c48642d404e7d2e771d9db43
           git -C rvc checkout --detach FETCH_HEAD
-          cp tools/export_rvc.py rvc/
+          cp tools/export_rvc6.py rvc/export_rvc.py
           cd rvc
           mkdir Models
           cp LICENSE* Models/
@@ -52,6 +52,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y espeak-ng
           mkdir Fixtures
+          espeak-ng -v en-us -s 135 -w Fixtures/Long.wav "Today I woke up early and took the train to the coast. When I reached the station, I could hear the waves crashing on the beach. I walked along the shore until the sun came up. Later I called my friend and told her how beautiful the morning had been."
           espeak-ng -a 55 -v en-us -s 155 -w Fixtures/English.wav "When will you be back? I wanted to ask about your trip."
           espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hindi.wav "तुम आज घर कब आ रहे हो? मुझे तुमसे बात करनी है।"
           espeak-ng -a 55 -v hi -s 150 -w Fixtures/Hinglish.wav "कल मेरी meeting है, उसके बाद phone करना, okay?"
@@ -76,11 +77,11 @@ jobs:
       - uses: actions/cache/save@v4
         with:
           path: Fixtures
-          key: rvc5-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rvc6-inputs-${{ github.run_id }}-${{ github.run_attempt }}
   compile:
     needs: [fixtures, convert]
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,7 +104,7 @@ jobs:
           set -eu
           cd RVCLab
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.rvc5preview CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.rvc6preview CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -125,7 +126,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: Fixtures
-          key: rvc5-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rvc6-inputs-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
       - run: cp Fixtures/Pitch* Models/
       - name: Run native inference and check unsigned package
@@ -139,24 +140,24 @@ jobs:
             cmp "Models/$file" "$app/$file"
           done
           cp "$(find Models -name 'LICENSE*' | head -1)" "$app/RVC-License.txt"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.rvc5preview
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.rvc6preview
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-RVC-5-unsigned.ipa Payload
-          unzip -tq VoiceShift-RVC-5-unsigned.ipa
+          zip -qr VoiceShift-RVC-6-unsigned.ipa Payload
+          unzip -tq VoiceShift-RVC-6-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-RVC-5-unsigned
-          path: VoiceShift-RVC-5-unsigned.ipa
+          name: VoiceShift-RVC-6-unsigned
+          path: VoiceShift-RVC-6-unsigned.ipa
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
       - uses: actions/cache/save@v4
         with:
           path: Check
-          key: rvc5-samples-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rvc6-samples-${{ github.run_id }}-${{ github.run_attempt }}
   intelligibility:
     needs: compile
     runs-on: ubuntu-latest
@@ -171,7 +172,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: Check
-          key: rvc5-samples-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rvc6-samples-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
       - run: |
           pip install faster-whisper==1.1.1 scipy 'huggingface-hub>=0.30,<1'

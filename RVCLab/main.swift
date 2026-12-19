@@ -2,7 +2,7 @@ import Foundation
 let dir = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let engine = try RVCEngine(dir)
 let voices = try String(contentsOf: dir.appendingPathComponent("Voices.txt"),encoding:.utf8).split(separator:"\n").map(String.init)
-precondition(voices.count == 8 && Set(voices).count == 8)
+precondition(voices.count == 10 && Set(voices).count == 10)
 let tone = (0..<110250).map { Float(sin(2*Double.pi*150*Double($0)/22050))*0.2 }
 let phase = (0..<110250).map { 2*Double.pi*180*Double($0)/22050 }
 let harmonics = phase.map { (t: Double) -> Float in
@@ -47,3 +47,18 @@ for lang in ["English","Hindi","Hinglish"] {
     print("PASS pitch and retrieval",lang)
 }
 
+
+let file = URL(fileURLWithPath:"Fixtures/Long.wav")
+let full = try VoiceProfile.fromFile(file,phrase:true,seconds:15)
+let ref = try VoiceProfile.fromFile(file)
+precondition(full.count == 330750 && ref.count == 110250)
+for v in ["MEmber","FVelvet"] {
+    let regular = try engine.convert(source:full,voice:v,strength:0.45,semitones:0,automatic:true) { _ in }
+    let custom = try engine.convert(source:full,voice:v,strength:0.45,semitones:0,automatic:true,reference:ref) { _ in }
+    precondition(regular != custom && custom != full && regular.count == full.count && custom.count == full.count)
+    for i in 0..<3 {
+        let part = custom[(i*110250)..<((i+1)*110250)]
+        precondition(part.contains { abs($0)>0.005 })
+    }
+    print("PASS 15 seconds",v,custom.count,Levels.check(full,custom))
+}

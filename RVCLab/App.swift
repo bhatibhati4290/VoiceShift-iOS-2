@@ -95,6 +95,10 @@ private enum ProbeError: Error { case capture, invalidAudio }
               let text = try? String(contentsOf:url,encoding:.utf8) else { return [] }
         return text.components(separatedBy:.newlines).filter { !$0.isEmpty }
     }()
+    @Published var duration = 15
+    @Published var reference: [Float]?
+    @Published var referenceName = ""
+    @Published var custom = false
     @Published var voice = Lab.voices.first ?? ""
     @Published var pitch = 0.0
     @Published var expressive = true
@@ -132,6 +136,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         task?.cancel()
         worker?.cancel()
         closeAudio()
+        reference = nil; referenceName = ""; custom = false
         source = nil
         model = nil
         audio = nil; alternate = nil
@@ -140,11 +145,12 @@ private enum ProbeError: Error { case capture, invalidAudio }
         diagnostics = ""
         status = "Cleared"
     }
-    func load(_ url: URL) {
+    func load(_ url: URL, target: Bool) {
         guard !busy else { return }
         let id = generation
         busy = true
-        status = "Reading phrase…"
+        let length = duration
+        status = target ? "Reading reference…" : "Reading phrase…"
         task = Task {
             defer { if id == generation { busy = false } }
             do {
@@ -153,9 +159,18 @@ private enum ProbeError: Error { case capture, invalidAudio }
                         let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
                         if url.resolvingSymlinksInPath().path.hasPrefix(tmp) { try? FileManager.default.removeItem(at: url) }
                     }
-                    return try VoiceProfile.fromFile(url, phrase: true)
+                    return try VoiceProfile.fromFile(url, phrase: !target, seconds: length)
                 }.value
                 guard generation == id else { return }
+                if target {
+                    reference = values
+                    referenceName = url.lastPathComponent
+                    custom = true
+                    automatic = true
+                    audio = nil; alternate = nil; result = ""
+                    status = "Custom tone ready"
+                    return
+                }
                 source = values
                 diagnostics = "From Files · " + url.lastPathComponent
                 audio = nil; alternate = nil
@@ -169,7 +184,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         generation = UUID()
         audio = nil; alternate = nil
         result = ""
-        let seconds = 5
+        let seconds = duration
         let ticks = (seconds + 3) * 20
         busy = true
         status = "Checking microphone access…"
@@ -200,7 +215,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 closeAudio()
                 let raw = try clip.window()
 
-                let sample = try VoiceProfile.select(raw)
+                let sample = try VoiceProfile.phraseSamples(raw)
                 do {
                     source = sample
                     let peak = raw.reduce(Float.zero) { max($0,abs($1)) }
@@ -215,6 +230,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     func convert() {
         guard !busy, let source, !voice.isEmpty, let dir = Bundle.main.resourceURL else { return }
         let id = generation, boosted = lift, name = voice, mix = Float(strength/100), tune = Float(pitch), auto = automatic, expression = expressive, mode = detector
+        let profile = custom ? reference : nil
         if model == nil { model = try? RVCEngine(dir) }
         guard let runner = model else { status = "Cannot load model"; return }
         status = mode == "Both" ? "Converting RMVPE and YIN…" : "Converting with " + mode
@@ -226,7 +242,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
             let input = boosted ? Levels.lift(source) : source
             func render(_ neural: Bool) throws -> [Float] {
                 try Task.checkCancellation()
-                return try runner.convert(source: input, voice: name, strength: mix, semitones: tune, automatic: auto, expressive: expression, neural: neural) { _ in }
+                return try runner.convert(source: input, voice: name, strength: mix, semitones: tune, automatic: auto, expressive: expression, neural: neural, reference: profile) { _ in }
             }
             let first = try render(mode != "YIN")
             let info = runner.report
@@ -243,7 +259,8 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 alternate = other
                 rendered = mode == "YIN" ? "YIN" : "RMVPE"
                 let elapsed = ProcessInfo.processInfo.systemUptime - start
-                result = String(format: "%@ · %.0f%% · %.2f s · %.2f× clip length",name,mix*100,elapsed,elapsed/5)
+                result = String(format: "%@ · %.0f%% · %.2f s · %.2f× clip length",name,mix*100,elapsed,elapsed/(Double(source.count)/22050))
+                if profile != nil { result += " · Custom tone" }
                 result += expression ? " · Expressive" : " · Expression off"
                 result += boosted ? " · Lift on" : " · Lift off"
                 result += "\n" + timing + "\n" + Levels.check(source, output)
@@ -293,6 +310,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var lab = Lab()
     @State private var picking = false
+    @State private var target = false
     var body: some View {
         NavigationStack {
             List {
@@ -308,11 +326,13 @@ struct ContentView: View {
                     if lab.alternate != nil {
                         Button("Play YIN", systemImage: "play.fill") { lab.play(other: true) }.disabled(lab.busy)
                     }
-                } header: { Text("RVC 5 · Eight voices") }
+                } header: { Text("RVC 6 · Ten voices") }
                 Section("1   Target voice") {
                     Picker("Voice", selection: $lab.voice) {
                         ForEach(Lab.voices,id: \.self) { id in
-                            Text(id == "MBlend" ? "Male Blend" : (id.hasPrefix("M") ? "Male · " : "Female · ") + id).tag(id)
+                            if id == "MEmber" { Text("Male · Ember").tag(id) }
+                            else if id == "FVelvet" { Text("Female · Velvet").tag(id) }
+                            else { Text(id == "MBlend" ? "Male Blend" : (id.hasPrefix("M") ? "Male · " : "Female · ") + id).tag(id) }
                         }
                     }.pickerStyle(.navigationLink)
                     Picker("Pitch detector", selection: $lab.detector) {
@@ -327,10 +347,22 @@ struct ContentView: View {
                     Slider(value: $lab.strength,in: 0...100,step: 5)
                     Text("Higher values borrow more speech features from the target. At 0% the voice model still converts your phrase.").font(.footnote)
                 }.disabled(lab.busy)
+                Section("Custom tone") {
+                    Button("Import reference", systemImage: "person.wave.2") { target = true; picking = true }
+                    if lab.reference != nil {
+                        Toggle("Use custom tone", isOn: $lab.custom)
+                        Text(lab.referenceName).font(.caption)
+                    }
+                    Text("Use 10–30 seconds of one speaker you have permission to use. Choose a similar base voice above. Matches tonal balance and, with automatic pitch, speaking pitch. This does not clone identity.").font(.footnote)
+                }.disabled(lab.busy)
                 Section("2   Your phrase") {
-                    Button(lab.source == nil ? "Record 5 seconds" : "Replace 5-second take", systemImage: "waveform") { lab.record() }
-                    Button("Import phrase · first 5 seconds", systemImage: "folder") { picking = true }
-                    if lab.source != nil { Text(lab.diagnostics).font(.footnote) }
+                    Picker("Next take", selection: $lab.duration) {
+                        Text("5 seconds").tag(5)
+                        Text("15 seconds").tag(15)
+                    }.pickerStyle(.segmented)
+                    Button("Record \(lab.duration) seconds", systemImage: "waveform") { lab.record() }
+                    Button("Import phrase · up to \(lab.duration) seconds", systemImage: "folder") { target = false; picking = true }
+                    if let take = lab.source { Text("\(take.count/22050) s · " + lab.diagnostics).font(.footnote) }
                     Toggle("Lift quiet syllables", isOn: $lab.lift)
                     Text("Convert again to apply changes. Lift raises softer sections by up to 6 dB before conversion.").font(.footnote)
                 }.disabled(lab.busy)
@@ -349,7 +381,7 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $picking) {
             ReferencePicker { url in
                 picking = false
-                if let url { lab.load(url) }
+                if let url { lab.load(url, target: target) }
             }
         }
         .onChange(of: phase) { _, next in if next == .background { lab.clear() } }
