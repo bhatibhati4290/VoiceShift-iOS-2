@@ -28,5 +28,7 @@ jobs:
           run-id: 50476417681
           github-token: ${{ github.token }}
       - run: |
-          pip install onnxruntime==1.22.0 numpy==1.26.4 soundfile
-          python tools/joins.py
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng sox
+          pip install faster-whisper==1.1.1 "huggingface-hub<1" onnxruntime==1.22.0 numpy==1.26.4 soundfile
+          HF_HUB_DISABLE_XET=1 python -u tools/joins.py
