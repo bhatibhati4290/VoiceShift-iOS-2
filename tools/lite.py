@@ -21,7 +21,8 @@ for net,key in [(enc,'encoder'),(gen,'generator')]:
     net.remove_weight_norm()
 chunk=2560
 flat,spec=tree_flatten((enc.init_buffers(1,'cpu'),gen.init_buffers(1,'cpu')))
-sizes=[t.numel() for t in flat]
+# Width-one convolutions have no historical samples. Keep those tensors out of ONNX.
+sizes=[t.numel() for t in flat if t.numel()]
 state=torch.cat([t.flatten() for t in flat])
 print("STATE",state.shape)
 class Lite(nn.Module):
@@ -32,18 +33,21 @@ class Lite(nn.Module):
     def forward(self,v):
         x=v[:chunk].reshape(1,1,chunk)
         sp=v[chunk:chunk+704].view(1,704)
-        parts=v[chunk+704:].split(sizes)
-        a,b=tree_unflatten([p.reshape(q.shape) for p,q in zip(parts,flat)],spec)
+        parts=iter(v[chunk+704:].split(sizes))
+        a,b=tree_unflatten([next(parts).reshape(q.shape) if q.numel() else q for q in flat],spec)
         code,a=self.enc(x,a)
         y,b=self.gen(b,is_inference=True,x_hat=code,spkr=sp,pitch=None,energy=None)
-        return torch.cat([y.flatten()]+[t.flatten() for t in tree_flatten((a,b))[0]])
+        return torch.cat([y.flatten()]+[t.flatten() for t in tree_flatten((a,b))[0] if t.numel()])
 out=pathlib.Path('../Models')
 out.mkdir(exist_ok=True)
 def export(net,x,name):
     net.eval()
+    print("Starting",name)
     gold=net(x)
+    print("Native",name,gold.shape)
     path=str(out/(name+'.onnx'))
     torch.onnx.export(net,x,path,opset_version=17,input_names=['input'],output_names=['output'])
+    print("Exported",name)
     opts=ort.SessionOptions()
     opts.intra_op_num_threads=2
     s=ort.InferenceSession(path,opts,providers=['CPUExecutionProvider'])
