@@ -6,7 +6,8 @@ extern "C" {
 void *seed_open(const char *path);
 void seed_close(void *session);
 const char *seed_error(void);
-int32_t seed_run(void *session, const float *input, int64_t size, float *output, int32_t capacity);
+int features(int mode,const float *x,int len,const float *table,float *out);
+int32_t seed_run(void *session,int op, const float *input, int64_t size, float *output, int32_t capacity);
 #ifdef __cplusplus
 }
 #endif

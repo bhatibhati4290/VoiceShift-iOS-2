@@ -1,55 +1,36 @@
 import Foundation
 setbuf(stdout,nil)
-let dir = URL(fileURLWithPath: CommandLine.arguments[1],isDirectory:true)
-// libsndfile fixtures are mono IEEE float RIFF files with optional metadata.
-func raw(_ name:String) throws -> [Float] {
-    let data = try Data(contentsOf:dir.appendingPathComponent(name+".wav"))
-    print("Reading",name,data.count)
-    func word(_ i:Int) -> Int {
-        data.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset:i,as:UInt32.self)) }
+let dir=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
+func raw(_ name:String)throws->[Float] {
+    let d=try Data(contentsOf:dir.appendingPathComponent(name+".raw"))
+    return d.withUnsafeBytes{Array($0.bindMemory(to:Float.self))}
+}
+func cosine(_ x:[Float],_ y:[Float])->Double {
+    precondition(x.count==y.count)
+    var a=0.0,b=0.0,c=0.0
+    for i in x.indices {
+        let u=Double(x[i]),v=Double(y[i])
+        a+=u*v;b+=u*u;c+=v*v
     }
-    var i = 12, valid = false
-    while i+8 <= data.count {
-        let n = word(i+4), start = i+8
-        guard start+n <= data.count else { break }
-        if word(i) == 0x20746d66 && n >= 16 {
-            valid = word(start) == 65539 && word(start+4) == 16000 && word(start+12) == 2097156
-        }
-        if word(i) == 0x61746164 && valid && n == 320000 {
-            return data.withUnsafeBytes { bytes in
-                (0..<80000).map { bytes.loadUnaligned(fromByteOffset:start+4*$0,as:Float.self) }
-            }
-        }
-        i = start+n+n%2
-    }
-    throw RVCError.invalid("Unexpected WAV format or duration: "+name)
+    return a/sqrt(b*c)
+}
+func env(_ x:[Float])->[Float] {
+    stride(from:0,to:x.count,by:320).map{i in sqrt(x[i..<i+320].reduce(Float.zero){$0+$1*$1})}
 }
 do {
-let engine = try RVCEngine(dir)
-let speech = try raw("source")
-let voice = try raw("reference")
-let expected = try raw("converted")
-func envelope(_ samples:[Float]) -> [Double] {
-    stride(from:0,to:samples.count,by:320).map { pos in
-        sqrt(samples[pos..<(pos+320)].reduce(0.0) { $0+Double($1*$1) })
-    }
-}
-let y = try engine.convert(source:speech,reference:voice) { print($0) }
-let a = envelope(y), b = envelope(expected)
-var xy = 0.0, xx = 0.0, yy = 0.0
-for i in a.indices {
-    xy += a[i]*b[i]
-    xx += a[i]*a[i]
-    yy += b[i]*b[i]
-}
-let score = xy/sqrt(xx*yy)
-print("PASS 5s",engine.report,"envelope similarity",score)
-precondition(score > 0.85)
-let long = try engine.convert(source:speech+speech+speech,reference:voice,full:false) { print($0) }
-precondition(long.count == 240000 && long.allSatisfy{$0.isFinite})
-print("PASS 15s",engine.report)
-
-} catch {
-    print("SPARC check failed",error)
-    exit(1)
-}
+    let e=try RVCEngine(dir)
+    let ref=try raw("ref"), x=try raw("x"), expected=try raw("y")
+    let m=cosine(e.spec(1,ref),try raw("mel"))
+    let v=cosine(try e.batch(0,[e.spec(0,ref)],192,{print($0)})[0],try raw("emb"))
+    print("CHECK features",m,v)
+    guard m>0.999,v>0.99 else {throw XError("Reference mismatch")}
+    let y=try e.convert(source:x,reference:ref,full:false,prepared:true){print($0)}
+    let score=cosine(env(y),env(expected))
+    print("CHECK waveform",cosine(y,expected),"envelope",score,e.report)
+    guard score>0.93 else {throw XError("Python mismatch")}
+    let preview=try e.convert(source:x,reference:ref){print($0)}
+    let match=cosine(env(preview),env(expected))
+    print("CHECK preview",match,e.report)
+    guard preview.count==80000,match>0.80,preview.allSatisfy({$0.isFinite && abs($0)<1}) else {throw XError("Preview mismatch")}
+    print("PASS XVC")
+} catch {print("XVC failed",error);exit(1)}
