@@ -1,0 +1,108 @@
+import torch, json, pathlib, time, numpy as np, soundfile as sf, onnxruntime as ort
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils._pytree import tree_flatten,tree_unflatten
+from src.encoder import Encoder
+from src.code_generator import CodeGenerator
+from src.utils import AttrDict
+from speechbrain.lobes.models.Xvector import Xvector
+from speechbrain.lobes.models.ECAPA_TDNN import ECAPA_TDNN
+from speechbrain.lobes.features import Fbank
+from huggingface_hub import hf_hub_download
+torch.set_grad_enabled(False)
+torch.set_num_threads(2)
+torch.manual_seed(42)
+h=AttrDict(json.load(open("experiments/lite/config.json")))
+ck=torch.load("../weights.pt",map_location="cpu",weights_only=True)
+enc,gen=Encoder(h),CodeGenerator(h)
+for net,key in [(enc,'encoder'),(gen,'generator')]:
+    net.load_state_dict(ck[key])
+    net.eval()
+    net.remove_weight_norm()
+chunk=2560
+flat,spec=tree_flatten((enc.init_buffers(1,'cpu'),gen.init_buffers(1,'cpu')))
+sizes=[t.numel() for t in flat]
+state=torch.cat([t.flatten() for t in flat])
+print("STATE",state.shape)
+class Lite(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.enc=enc
+        self.gen=gen
+    def forward(self,v):
+        x=v[:chunk].reshape(1,1,chunk)
+        sp=v[chunk:chunk+704].view(1,704)
+        parts=v[chunk+704:].split(sizes)
+        a,b=tree_unflatten([p.reshape(q.shape) for p,q in zip(parts,flat)],spec)
+        code,a=self.enc(x,a)
+        y,b=self.gen(b,is_inference=True,x_hat=code,spkr=sp,pitch=None,energy=None)
+        return torch.cat([y.flatten()]+[t.flatten() for t in tree_flatten((a,b))[0]])
+out=pathlib.Path('../Models')
+out.mkdir(exist_ok=True)
+def export(net,x,name):
+    net.eval()
+    gold=net(x)
+    path=str(out/(name+'.onnx'))
+    torch.onnx.export(net,x,path,opset_version=17,input_names=['input'],output_names=['output'])
+    opts=ort.SessionOptions()
+    opts.intra_op_num_threads=2
+    s=ort.InferenceSession(path,opts,providers=['CPUExecutionProvider'])
+    pred=torch.from_numpy(s.run(None,{'input':x.numpy()})[0])
+    err=float((gold-pred).norm()/gold.norm())
+    print("PASS",name,pred.shape,err)
+    assert torch.isfinite(pred).all() and err<0.01
+    return s
+def sample(name):
+    x,sr=sf.read('../'+name+'.wav',dtype='float32')
+    assert sr==16000
+    return torch.from_numpy(x[:80000]).contiguous()
+x=sample("source")
+ref=sample("target")
+lite=Lite().eval()
+session=export(lite,torch.cat([x[:chunk],torch.randn(704),state]),"Lite")
+class Profile(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fb1=Fbank(n_mels=24)
+        self.fb2=Fbank(n_mels=80)
+        self.xv=Xvector(in_channels=24,activation=nn.LeakyReLU,tdnn_blocks=5,tdnn_channels=[512]*4+[1500],tdnn_kernel_sizes=[5,3,3,1,1],tdnn_dilations=[1,2,3,1,1],lin_neurons=512)
+        self.ec=ECAPA_TDNN(input_size=80,channels=[1024]*4+[3072],kernel_sizes=[5,3,3,3,1],dilations=[1,2,3,4,1],attention_channels=128,lin_neurons=192)
+        for key,net in [('xvect',self.xv),('ecapa',self.ec)]:
+            path=hf_hub_download('speechbrain/spkrec-'+key+'-voxceleb','embedding_model.ckpt')
+            print("MODEL",key,path)
+            net.load_state_dict(torch.load(path,map_location='cpu',weights_only=True))
+        basis=torch.fft.rfft(torch.eye(400)).T
+        self.register_buffer('filters',(torch.cat([basis.real,basis.imag])*self.fb1.compute_STFT.window)[:,None])
+    def embed(self,a,b):
+        return torch.cat([net(f-f.mean(1,keepdim=True)).flatten() for net,f in [(self.xv,a),(self.ec,b)]])
+    def forward(self,x):
+        z=F.conv1d(F.pad(x.view(1,1,-1),(200,200),mode='reflect'),self.filters,stride=160)
+        power=(z[:,:201].square()+z[:,201:].square()).transpose(1,2)
+        return self.embed(self.fb1.compute_fbanks(power),self.fb2.compute_fbanks(power))
+profile=Profile().eval()
+gold=profile.embed(profile.fb1(ref[None]),profile.fb2(ref[None]))
+sim=F.cosine_similarity(gold,profile(ref),dim=0)
+print("PASS profile cosine",sim)
+assert sim>0.99
+ps=export(profile,ref,'Speaker')
+sp=torch.from_numpy(ps.run(None,{'input':ref.numpy()})[0])
+assert sp.numel()==704
+v=state
+ys=[]
+times=[]
+for part in F.pad(x,(0,(-x.numel())%chunk)).split(chunk):
+    inp=torch.cat([part,sp,v])
+    start=time.monotonic()
+    y=torch.from_numpy(session.run(None,{'input':inp.numpy()})[0])
+    times.append(time.monotonic()-start)
+    assert y.numel()==chunk+state.numel()
+    target=lite(inp)
+    assert (target[:chunk]-y[:chunk]).norm()/target[:chunk].norm().clamp_min(.001)<.04
+    ys.append(y[:chunk])
+    v=y[chunk:]
+audio=torch.cat(ys)[:len(x)]
+assert torch.isfinite(audio).all() and audio.std()>0.0001
+print("TIMING 160ms chunk ms",np.percentile(times,[50,95,100]),"std",audio.std())
+(out/'state.txt').write_text(str(state.numel()))
+sp.numpy().tofile(out/'TestVoice.bin')
+sf.write('../converted.wav',audio.numpy(),16000)

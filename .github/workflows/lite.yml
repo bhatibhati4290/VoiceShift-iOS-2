@@ -16,23 +16,41 @@ jobs:
         with:
           python-version: '3.11'
       - run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng sox
+          espeak-ng -v en-us -s 155 --stdout "When will you be back? I wanted to ask about your trip." | sox -t wav - -r 16000 source.wav pad 0 5 trim 0 5
+          espeak-ng -v en+f3 -s 140 --stdout "The morning was quiet. I walked to the station to catch a train. There was a very large crowd." | sox -t wav - -r 16000 target.wav trim 0 5
           pip install gdown==5.2.0
-          python - <<'PY'
-          import gdown, pathlib, hashlib
-          urls=gdown.download_folder(id="1auLt2tjZ7qQE5Nn2I9tqNPXsRhVIoikv",skip_download=True)
-          for file in urls:
-              print("MODEL",file.id,file.path)
-              if "lite" in file.path.lower() and pathlib.Path(file.path).name.startswith("g_"):
-                  gdown.download(id=file.id,output="weights.pt")
-                  print("SHA",hashlib.sha256(open("weights.pt","rb").read()).hexdigest())
-          assert pathlib.Path("weights.pt").exists()
-          PY
+          gdown 1VJR6hoEaH3tH6E7oKBxJN_-YRtr8F1HB -O weights.pt
+          echo '69a0394ca2e1dfefb708d1b2bd96a8f4c594a040975468d4febc370fd34b4cb0  weights.pt' | sha256sum -c -
+          git init psi
+          git -C psi fetch --depth 1 https://github.com/PSI-TAMU/streamVC.git 189120d80db12f75f2fade6f33cd4d28ad5e9574
+          git -C psi checkout --detach FETCH_HEAD
+          sed -i '/^import fairseq/d' psi/src/utils.py
+          cp tools/lite.py psi/
       - run: |
-          pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
-          python - <<'PY'
-          import torch
-          ck=torch.load("weights.pt",map_location="cpu",weights_only=True)
-          print("KEYS",list(ck))
-          for k in ["encoder","generator"]:
-              print("PASS",k,len(ck[k]),sum(v.numel() for v in ck[k].values()))
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==1.26.4 soundfile matplotlib speechbrain==1.0.3 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0 setuptools==75.8.0
+      - name: Export StreamVC Lite
+        env:
+          HF_HUB_DISABLE_XET: '1'
+          HF_HUB_DOWNLOAD_TIMEOUT: '180'
+        run: |
+          cd psi
+          python -u lite.py
+          cp LICENSE ../Models/PSI-License.txt
+          cp ../source.wav ../target.wav ../converted.wav ../Models/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiteGraphs
+          path: Models
+          retention-days: 3
+      - run: |
+          pip install faster-whisper==1.1.1
+          HF_HUB_DISABLE_XET=1 python - <<'PY'
+          from faster_whisper import WhisperModel
+          m=WhisperModel('small',device='cpu',compute_type='int8')
+          for path in ('source.wav','converted.wav'):
+              print("TRANSCRIPT",path," ".join(s.text for s in m.transcribe(path,language='en',temperature=0)[0]))
           PY
