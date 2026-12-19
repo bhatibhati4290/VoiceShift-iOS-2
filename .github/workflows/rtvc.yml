@@ -14,13 +14,21 @@ jobs:
           persist-credentials: false
       - run: |
           git init rt
-          git -C rt fetch --depth=1 https://github.com/Berkeley-Speech-Group/RT-VC.git 9d9a55d0fb6cd53ebba108a0bab3380b1fc3c066
+          git -C rt fetch --depth=12 https://github.com/Berkeley-Speech-Group/RT-VC.git 9d9a55d0fb6cd53ebba108a0bab3380b1fc3c066
           git -C rt checkout --detach FETCH_HEAD
           cd rt
-          git ls-tree -rl HEAD src | cut -c 54- | head -120
+          git log --oneline -12
+          git ls-tree -rl HEAD | cut -c 54- | sort -rn | head -25
+          git rev-list --objects --all | grep -Ei 'ckpt|\.pt|pth|safetensors|zip|onnx' | head -40
           python - <<'PY'
-          import json,pathlib
-          for f in pathlib.Path("src").rglob("*.ipynb"):
-              print("NOTE",f)
-              print("\n".join("".join(c["source"]) for c in json.load(open(f))["cells"] if c["cell_type"]=="code")[:8000])
+          import subprocess,json,urllib.request
+          try:
+              cells=json.loads(subprocess.check_output(['git','show','HEAD^:src/exp.ipynb']))['cells']
+              print('\n'.join(''.join(c['source']) for c in cells)[:3200])
+          except Exception as e: print(e)
+          for q in ['rt-vc','rtvc','berkeley-speech']:
+              try:
+                  for m in json.load(urllib.request.urlopen('https://huggingface.co/api/models?full=true&search='+q,timeout=12)):
+                      print(m['id'],','.join(x['rfilename'] for x in m.get('siblings',[])[:10])[:180])
+              except Exception as e: print(e)
           PY
