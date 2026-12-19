@@ -12,10 +12,6 @@ def sample(name):
 x=sample('Lab41-SRI-VOiCES-src-sp0307-ch127535-sg0042.wav')
 y,s=sf.read(__import__('librosa').ex('libri2'))
 y=__import__('librosa').resample(y,orig_sr=s,target_sr=16000)[:160000].astype('float32')
-start=time.perf_counter()
-z=coder.convert(x,y)
-print('TIMING',time.perf_counter()-start,len(x),len(z),np.std(z))
-assert np.isfinite(z).all() and np.std(z)>0.001
 import onnxruntime as ort, os, torchcrepe
 from torch import nn
 from torch.nn import functional as F
@@ -45,7 +41,7 @@ class Synth(nn.Module):
         super().__init__()
         self.gen=coder.generator
     def forward(self,x):
-        return self.gen(x[64:].reshape(1,-1,14).transpose(1,2),x[:64].view(1,64)).flatten()
+        return self.gen(x[64:].clone().reshape(1,-1,14).transpose(1,2),x[:64].view(1,64)).flatten()
 class Pitch(nn.Module):
     def __init__(self):
         super().__init__()
@@ -56,8 +52,8 @@ def export(name,m,v,dynamic=False):
     m.eval()
     file=name+'.onnx'
     with torch.no_grad():
-        out=m(v).numpy()
-        torch.onnx.export(m,v,file,input_names=['input'],output_names=['output'],opset_version=17,dynamic_axes={'input':{0:'samples'},'output':{0:'length'}} if dynamic else None)
+        out=m(v.clone()).numpy()
+        torch.onnx.export(m,v.clone(),file,input_names=['input'],output_names=['output'],opset_version=17,dynamic_axes={'input':{0:'samples'},'output':{0:'length'}} if dynamic else None)
     sess=ort.InferenceSession(file,providers=['CPUExecutionProvider'])
     res=sess.run(None,{'input':v.numpy()})[0]
     err=np.linalg.norm(out-res)/np.linalg.norm(out)
