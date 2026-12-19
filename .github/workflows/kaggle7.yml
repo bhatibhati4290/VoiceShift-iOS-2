@@ -1,0 +1,43 @@
+name: Kaggle RVC 7 synthetic trainer test
+on:
+  push:
+    paths: ['tools/train_voice7.py','.github/workflows/kaggle7.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '180'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      TORCH_FORCE_WEIGHTS_ONLY_LOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: .github/workflows/kaggle7.yml
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng ffmpeg
+          mkdir inputs
+          espeak-ng -w inputs/test.wav "My train arrives in the morning and I will call you before we leave."
+          git init rvc
+          git -C rvc fetch --depth=1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 9f2f0559e6932c10c48642d404e7d2e771d9db43
+          git -C rvc checkout --detach FETCH_HEAD
+          cp tools/export_rvc7.py tools/train_voice7.py rvc/
+          cd rvc
+          sed -i '/^from infer.lib import jit/d' infer/lib/rmvpe.py
+          sed '/^t=torch.arange/,$d;s/^local=len(sys.argv)>1/local=True/' export_rvc7.py > content7.py
+      - run: |
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==1.26.4 scipy==1.13.1 soundfile librosa==0.10.2.post1 matplotlib==3.8.4 tensorboard==2.18.0 transformers==4.46.3 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0 faiss-cpu==1.9.0 requests setuptools==75.8.0
+      - run: |
+          cd rvc
+          python -u train_voice7.py ../inputs ../Test.onnx --smoke
