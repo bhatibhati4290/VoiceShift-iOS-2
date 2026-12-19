@@ -32,8 +32,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.rvclabpreview
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Record a short local StreamVC Lite preview."
-        INFOPLIST_KEY_CFBundleDisplayName: "VoiceShift Lite"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Record a short local StreamVC preview."
+        INFOPLIST_KEY_CFBundleDisplayName: "VoiceShift Stream"
         TARGETED_DEVICE_FAMILY: "1"
         CURRENT_PROJECT_VERSION: 1
         MARKETING_VERSION: "0.1"

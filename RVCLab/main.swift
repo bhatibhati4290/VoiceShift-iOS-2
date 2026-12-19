@@ -12,6 +12,27 @@ let engine = try RVCEngine(dir)
 let speech = try raw("source")
 let voice = try raw("target")
 let expected = try raw("converted")
+// Calibrate Lite's leading delay from the previous verified test fixture.
+let liteExpected = try raw("lite-output")
+func envelope(_ samples:[Float]) -> [Double] {
+    stride(from:0,to:samples.count,by:80).map { pos in
+        sqrt(samples[pos..<(pos+80)].reduce(0.0) { $0+Double($1*$1) })
+    }
+}
+let a = envelope(speech), b = envelope(liteExpected)
+var best = -1.0, lag = 0
+for k in 0..<100 {
+    var xy = 0.0, xx = 0.0, yy = 0.0
+    for i in 0..<(a.count-100) {
+        xy += a[i]*b[i+k]
+        xx += a[i]*a[i]
+        yy += b[i+k]*b[i+k]
+    }
+    let correlation = xy/sqrt(xx*yy)
+    if correlation > best { lag = k*80; best = correlation }
+}
+print("PASS lite delay",lag,best)
+try String(lag).write(to:dir.appendingPathComponent("lite-delay.txt"),atomically:true,encoding:.utf8)
 let y = try engine.convert(source:speech,reference:voice) { _ in }
 precondition(y.count == 80000 && y != speech && y != voice)
 func dot(_ a: [Float],_ b: [Float]) -> Double {
@@ -30,3 +51,12 @@ print("PASS 15s",engine.report,Levels.check(speech+speech+speech,z))
 let other = try engine.convert(source:speech,reference:speech) { _ in }
 precondition(other != y)
 print("PASS target switch")
+
+let combined = try VoiceProfile.referenceBlocks(voice+voice+voice)
+precondition(combined.count == 240000)
+let multiple = try engine.convert(source:speech,reference:combined) { _ in }
+precondition(multiple.count == 80000)
+print("PASS multi",engine.report)
+let lite = try engine.convert(source:speech,reference:combined,full:false) { _ in }
+precondition(lite.count == 80000 && lite != y)
+print("PASS Lite switch",engine.report)

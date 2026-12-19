@@ -1,5 +1,5 @@
-name: StreamVC Lite native
-run-name: StreamVC Lite on macOS 26
+name: StreamVC Base and Lite native
+run-name: StreamVC Base and Lite on macOS 26
 on:
   push:
     paths:
@@ -34,7 +34,7 @@ jobs:
           set -eu
           cd RVCLab
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.streamlitepreview CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.streamcompare2 CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -51,33 +51,43 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: LiteGraphs
-          path: Models
+          path: Original
           run-id: 50476417681
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: LiteGraphs
+          path: Models
+          run-id: 50477632994
           github-token: ${{ github.token }}
       - name: Run native inference and check unsigned package
         run: |
           set -eu
+          mv Models/Lite.onnx Models/Base.onnx
+          mv Models/state.txt Models/base-state.txt
+          cp Original/Lite.onnx Original/state.txt Models/
+          cp Original/converted.wav Models/lite-output.wav
           /usr/bin/time -l ./RVCCheck "$PWD/Models"
           app=Payload/RVCLab.app
           curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o "$app/Apache.txt"
-          echo "StreamVC Lite by PSI Lab, Texas A&M. Speaker embeddings from speechbrain/spkrec-xvect-voxceleb and speechbrain/spkrec-ecapa-voxceleb (Apache 2.0). Adapted to ONNX, with chunked inference and local reference processing." > "$app/Notices.txt"
-          for file in Lite.onnx Speaker.onnx PSI-License.txt state.txt; do
+          echo "StreamVC Base and Lite by PSI Lab, Texas A&M. Speaker embeddings from speechbrain/spkrec-xvect-voxceleb and speechbrain/spkrec-ecapa-voxceleb (Apache 2.0). Adapted to ONNX, with chunked inference and local reference processing." > "$app/Notices.txt"
+          for file in Base.onnx base-state.txt delay.txt lite-delay.txt Lite.onnx Speaker.onnx PSI-License.txt state.txt; do
             test -s "Models/$file"
             cp "Models/$file" "$app/"
             cmp "Models/$file" "$app/$file"
           done
 
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.streamlitepreview
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.streamcompare2
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -qr VoiceShift-StreamLite-1-unsigned.ipa Payload
-          unzip -tq VoiceShift-StreamLite-1-unsigned.ipa
+          zip -qr VoiceShift-StreamVC-2-unsigned.ipa Payload
+          unzip -tq VoiceShift-StreamVC-2-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-StreamLite-1-unsigned
-          path: VoiceShift-StreamLite-1-unsigned.ipa
+          name: VoiceShift-StreamVC-2-unsigned
+          path: VoiceShift-StreamVC-2-unsigned.ipa
           compression-level: 0
           retention-days: 3
           if-no-files-found: error

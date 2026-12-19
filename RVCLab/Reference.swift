@@ -78,7 +78,22 @@ enum VoiceProfile {
         if values.count >= 2 * size - 512 && values.count < 2 * size {
             values += Array(repeating: 0, count: 2 * size - values.count)
         }
-        return try select(values)
+        return try referenceBlocks(values)
+    }
+
+    static func referenceBlocks(_ samples: [Float]) throws -> [Float] {
+        let first = try select(samples)
+        var blocks = [[Float]]()
+        for start in stride(from:0,through:samples.count-size,by:size) {
+            let part = Array(samples[start..<(start+size)])
+            if let clean = try? select(part) {
+                blocks.append(clean)
+            }
+            if blocks.count >= 6 { break }
+        }
+        guard blocks.count > 1 else { return first }
+        let ranked = blocks.map { block in (block, Levels.blocks(block).filter { $0 > 0.015 }.count) }
+        return ranked.sorted { $0.1 > $1.1 }.flatMap { $0.0 }
     }
 
     static func phraseSamples(_ samples: [Float]) throws -> [Float] {
