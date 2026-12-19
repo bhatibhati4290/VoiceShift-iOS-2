@@ -1,0 +1,41 @@
+name: RVC 7 sample voice export
+on:
+  push:
+    paths: ['.github/workflows/rvc7-sample.yml']
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    env:
+      HF_HUB_DISABLE_XET: "1"
+      HF_HUB_DOWNLOAD_TIMEOUT: "180"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==1.26.4 scipy transformers==4.46.3 huggingface-hub==0.30.2 onnx==1.17.0 onnxruntime==1.22.0 faiss-cpu==1.9.0 requests
+          git init rvc
+          git -C rvc fetch --depth 1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 9f2f0559e6932c10c48642d404e7d2e771d9db43
+          git -C rvc checkout --detach FETCH_HEAD
+          cp tools/export_rvc7.py rvc/
+          cd rvc
+          python - <<'PY'
+          from huggingface_hub import hf_hub_download
+          import subprocess, sys
+          def get(name):
+              return hf_hub_download("Nekochu/RVC-VCTK_Voice-sample",name,revision="005c2f948ee9dafd7e3aa7f261b4c3a24beebeef")
+          for name,index in [("F/p280/Fp280","added_IVF1400_Flat_nprobe_1_Fp280_v2.index"),("M/p311/Mp311","added_IVF1158_Flat_nprobe_1_Mp311_v2.index")]:
+              subprocess.run([sys.executable,'export_rvc7.py',get(name+'.pth'),get(name.rsplit('/',1)[0]+'/'+index),'VCTK-'+name.split('/')[-1]+'.onnx'],check=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Examples
+          path: rvc/VCTK-*.onnx
+          compression-level: 0
+          retention-days: 2
