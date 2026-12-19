@@ -1,0 +1,35 @@
+name: XVC model packaging
+on:
+  push:
+    paths: ['.github/workflows/xvc-size.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: XVCFixtures
+          path: Models
+          run-id: 50510745956
+          github-token: ${{ github.token }}
+      - name: Check bundle size
+        run: |
+          set -eu
+          python3 -u - <<'PY'
+          import json,subprocess,hashlib,os
+          os.chdir('Models')
+          for file,expected in json.load(open('hashes.json')).items():
+              print('Downloading',file)
+              subprocess.run(['curl','-fsSL','--retry','3','--max-time','480','https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/'+file,'-o',file],check=True)
+              h=hashlib.sha256()
+              with open(file,'rb') as f:
+                  for block in iter(lambda:f.read(4194304),b''): h.update(block)
+              assert h.hexdigest()==expected
+          PY
+          cd Models
+          zip -q -6 test.zip *.onnx
+          stat -c 'SIZE %s' test.zip
+          unzip -lv test.zip
