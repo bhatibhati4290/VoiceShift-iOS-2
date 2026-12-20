@@ -1,0 +1,70 @@
+name: TVTSyn iOS models
+on:
+  push:
+    branches: [experiment/tvtsyn-ios-1]
+    paths: ['.github/workflows/tvt-assets.yml']
+permissions: {}
+jobs:
+  bench:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: |
+          git clone https://github.com/PSI-TAMU/TVTSyn.git tvt
+          cd tvt
+          git checkout 9aa67c0272620caaf43170fe98ec48438e1624e0
+          pip install onnx==1.19.1 scipy -e '.[onnx,speaker]' 'huggingface-hub<1'
+          python -u - <<'PY'
+          from tvtsyn_inference import TVTSyn
+          import time,platform,soundfile as sf,numpy as np,pathlib,resource
+          print(platform.machine())
+          model=TVTSyn.from_pretrained("warisqr007/TVTSyn",backend="onnx")
+          import torch,shutil,json,onnxruntime as ort
+          from tvtsyn_inference.audio import load_audio,resample
+          out=pathlib.Path('../weights')
+          out.mkdir()
+          print(model.config,flush=True)
+          for name in model.config['artifacts']['onnx']:
+              p=model.root/name
+              print(name,p.stat().st_size)
+              if name.endswith('.onnx'): (out/'graph.txt').write_text(p.name)
+              shutil.copyfile(p,out/p.name)
+          print(model.runtime.session.get_outputs()[0].shape)
+          for name in ['LICENSE','THIRD_PARTY_NOTICES.md']:
+              if pathlib.Path(name).exists():shutil.copyfile(name,out/('TVT-'+name))
+          x=resample(*load_audio('samples/target.wav'))
+          x=np.resize(x,80000).astype('float32')
+          src=resample(*load_audio('samples/source.wav')).astype('float32')
+          emb=model.encode_speaker(x)
+          x.tofile('../ref.bin')
+          src.tofile('../src.bin')
+          model.convert(src,emb).tofile('../expected.bin')
+          class Encoder(torch.nn.Module):
+              def __init__(self):
+                  super().__init__()
+                  self.enc=torch.nn.ModuleList(model._speaker.encoders)
+              def forward(self,x):
+                  return torch.cat([e.encode_batch(x) for e in self.enc],-1).reshape(1,704)
+          net=Encoder().eval()
+          orig=torch.stft
+          torch.stft=lambda *a,**kw:orig(*a,**dict(kw,return_complex=False))
+          torch.view_as_real=lambda z:z
+          with torch.no_grad():
+              torch.onnx.export(net,torch.from_numpy(x[None]),str(out/'voice.onnx'),opset_version=18,dynamo=False,input_names=['audio'],output_names=['voice'])
+          enc=ort.InferenceSession(str(out/'voice.onnx'))
+          actual=enc.run(None,{'audio':x[None]})[0]
+          print('speaker error',np.max(abs(actual-emb)))
+          assert np.allclose(actual,emb,atol=.003,rtol=.003)
+          (out/'sources.json').write_text(json.dumps(model.config,indent=2))
+          PY
+          ls -lh ../weights
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TVTModels
+          path: |
+            weights/
+            *.bin
+          retention-days: 5
