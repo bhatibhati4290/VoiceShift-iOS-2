@@ -256,3 +256,53 @@ enum Finish: String, CaseIterable {
         return y.map{$0*gain}
     }
 }
+
+// Consume each microphone sample once. Overlapping windows reuse identical levels.
+struct MonitorDSP {
+    private var prev:Float = 0, hp:Float = 0, peak:Float = 0.15
+    private var power:Float = 0, floorLevel:Float = 0.00045, gate:Float = 0
+    private var hold = 0
+    private var tail = [Float]()
+    private var processed = [Float](repeating:0,count:38400)
+    private var levels = [Float](repeating:0,count:38400)
+    static func limit(_ x:Float) -> Float {
+        let a = abs(x)
+        if a <= 0.70 { return x }
+        let z = (a-0.70)/0.25
+        return (x < 0 ? -1 : 1)*(0.70+0.25*z/(1+z))
+    }
+    mutating func push(_ pcm:[Float]) -> [Float] {
+        processed.removeFirst(pcm.count)
+        levels.removeFirst(pcm.count)
+        for s in pcm {
+            hp = s-prev+0.975*hp
+            prev = s
+            power += 0.006*(hp*hp-power)
+            let rms = sqrt(max(0,power))
+            floorLevel += (rms < floorLevel ? Float(0.0005) : 0.000006)*(rms-floorLevel)
+            let threshold = min(Float(0.004),max(0.0006,2.6*floorLevel))
+            if rms > threshold { hold = 2880 }
+            let target:Float = hold > 0 ? 1 : min(1,rms/threshold)*0.06
+            hold = max(0,hold-1)
+            gate += (target-gate)*(target > gate ? 0.022 : 0.001)
+            peak = max(abs(hp),peak*0.99996)
+            processed.append(Self.limit(hp*min(12,0.68/max(peak,0.01)))*gate)
+            levels.append(gate)
+        }
+        return processed
+    }
+    mutating func join(_ wave:[Float],step:Int,reference:[Float]) -> ([Float],[Float]) {
+        let overlap = 640
+        let start = 34560-step-overlap
+        var joined = Array(wave[start..<34560])
+        for j in 0..<overlap {
+            let mix = 0.5-0.5*cos(Float.pi*Float(j)/Float(overlap))
+            joined[j] = mix*joined[j]+(1-mix)*(tail.isEmpty ? 0 : tail[j])
+        }
+        tail = Array(joined.suffix(overlap))
+        joined.removeLast(overlap)
+        var hd = Finish.hd.render(joined,reference:reference)
+        for j in hd.indices { hd[j] = Self.limit(hd[j]*levels[start+j]) }
+        return (joined.map(Self.limit),hd)
+    }
+}

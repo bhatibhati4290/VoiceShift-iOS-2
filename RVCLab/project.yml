@@ -29,11 +29,11 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: "c++17"
         HEADER_SEARCH_PATHS: "$(SRCROOT)/headers"
         OTHER_LDFLAGS: "$(inherited) -lc++"
-        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.xvc6live
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.xvc7live
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Convert your microphone locally for live headphone monitoring or offline previews."
-        INFOPLIST_KEY_CFBundleDisplayName: "XVC 6 Live"
+        INFOPLIST_KEY_CFBundleDisplayName: "XVC 7 Live"
         TARGETED_DEVICE_FAMILY: "1"
-        CURRENT_PROJECT_VERSION: 7
-        MARKETING_VERSION: "0.7"
+        CURRENT_PROJECT_VERSION: 8
+        MARKETING_VERSION: "0.8"

@@ -253,8 +253,7 @@ final class RVCEngine {
     func liveWindow(_ input:[Float]) throws -> [Float] {
         guard input.count == 38400, !cachedEmb.isEmpty else { throw XError("Prepare a voice first") }
         timings.removeAll(keepingCapacity:true)
-        let peak = input.reduce(Float.zero){max($0,abs($1))}
-        let x = clean(input).map { $0 * min(1,peak*18) }
+        let x = input
         let ids = try batch(1,[spec(2,x)],30,{_ in})[0]
         let z = try batch(2,[x],122880,{_ in})[0]
         let value = try batch(3,[ids+z+cachedCond+cachedEmb],122880,{_ in})

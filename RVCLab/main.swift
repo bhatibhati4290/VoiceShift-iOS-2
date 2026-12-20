@@ -47,6 +47,22 @@ do {
     let sustained = try e.convert(source:x,reference:ref,core:true,fast:true,stress:true){print($0)}
     print("CHECK sustained",e.report)
     guard cosine(env(fast),env(sustained))>0.98, e.report.contains("late chunks"),e.report.contains("Native Core ML") else {throw XError("Window processing mismatch")}
+    let live = try e.liveWindow(Array(x.prefix(38400)))
+    precondition(live.contains { abs($0)>0.00001 })
+    for step in [16640,19200,25600] {
+        var dsp = MonitorDSP()
+        let silent = dsp.push(Array(repeating:0,count:step+3840))
+        precondition(silent.count == 38400)
+        let muted = dsp.join(live,step:step,reference:ref)
+        precondition(muted.1.allSatisfy{$0 == 0})
+        for _ in 0..<2 {
+            let frame = dsp.push(Array(x.prefix(step)))
+            precondition(frame.count == 38400 && frame.allSatisfy{abs($0)<=0.951})
+            let pair = dsp.join(live,step:step,reference:ref)
+            precondition(pair.0.count == step && pair.1.count == step && pair.1.allSatisfy{abs($0)<=0.951})
+        }
+        print("PASS monitor DSP",step)
+    }
     print("PASS native and repeated windows",similarity)
     let selected = try VoiceProfile.referenceBlocks(ref+ref+ref)
     precondition(selected.count == 128000 || selected.count == 80000)

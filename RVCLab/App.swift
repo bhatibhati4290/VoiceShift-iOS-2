@@ -181,7 +181,36 @@ private final class LiveInput {
 
 
 
-    @Published var interval = 1200
+    @Published var phoneMic = true
+    @Published var enhanced = true
+    @Published var compare = true
+    @Published var clips = [[Float]]()
+    @Published var ioInfo = ""
+    private var testRef = [Float]()
+    private var testMix = false
+    func offlineCheck() {
+        guard !busy, clips.count == 3 else { return }
+        if model == nil { model = try? RVCEngine(Bundle.main.bundleURL) }
+        guard let runner = model else { status = "Model unavailable"; return }
+        let x = clips[0], ref = testRef, mix = testMix, id = generation
+        busy = true
+        status = "Rendering the same five seconds offline…"
+        let job = Task.detached(priority:.userInitiated) {
+            let y = try runner.convert(source:x,reference:ref,blend:mix,core:true,fast:true){_ in}
+            return Finish.hd.render(y,reference:ref)
+        }
+        worker = job
+        task = Task {
+            defer { if generation == id { busy = false; worker = nil } }
+            do {
+                let y = try await job.value
+                guard generation == id else { return }
+                clips.append(y)
+                status = "Four clips ready"
+            } catch { if generation == id { status = error.localizedDescription } }
+        }
+    }
+    @Published var interval = 1600
     @Published var live = false
     @Published var armed = false
     @Published var stats = ""
@@ -194,7 +223,7 @@ private final class LiveInput {
         guard live else { return }
         generation = UUID()
         task?.cancel()
-        if worker != nil { model = nil }
+        if worker != nil || !armed { model = nil }
         worker?.cancel()
         worker = nil
         closeAudio()
@@ -211,6 +240,7 @@ private final class LiveInput {
         generation = id
         busy = true
         live = true
+        testRef = selected; testMix = mix; clips = []; ioInfo = ""
         result = ""
         stats = ""
         status = "Preparing voice and warming models…"
@@ -240,13 +270,19 @@ private final class LiveInput {
         armed = false
         let id = generation
         do {
-            try session.setCategory(.playAndRecord,mode:.measurement,options:[.allowBluetoothA2DP,.allowBluetooth])
+            try session.setCategory(.playAndRecord,mode:.measurement,options:phoneMic ? [.allowBluetoothA2DP] : [.allowBluetoothA2DP,.allowBluetooth])
             try session.setActive(true)
+            if phoneMic {
+                guard let builtIn = session.availableInputs?.first(where:{$0.portType == .builtInMic}) else { throw XError("iPhone mic unavailable. Try automatic input.") }
+                try session.setPreferredInput(builtIn)
+            } else { try session.setPreferredInput(nil) }
             guard headphones else { throw XError("Connect headphones first, then prepare again") }
             let node = engine.inputNode
             let sourceFormat = node.outputFormat(forBus:0)
             guard sourceFormat.sampleRate > 0, sourceFormat.channelCount > 0,
                   let format = AVAudioFormat(standardFormatWithSampleRate:16000,channels:1) else { throw XError("Microphone unavailable") }
+            let routeNow = session.currentRoute
+            ioInfo = (routeNow.inputs.first?.portName ?? "Mic") + " → " + (routeNow.outputs.first?.portName ?? "Headphones") + " · " + String(Int(sourceFormat.sampleRate)) + " Hz"
             let input = try LiveInput(sourceFormat,format)
             let output = AVAudioPlayerNode()
             engine.attach(output)
@@ -261,8 +297,11 @@ private final class LiveInput {
             let left = 34560-step
             let clock = ProcessInfo.processInfo
             task = Task {
-                var window = [Float](repeating:0,count:38400)
-                var tail = [Float]()
+                var dsp = MonitorDSP()
+                var mic = [Float](), raw = [Float](), hd = [Float]()
+                let ref = testRef
+                let monitorHD = enhanced
+                var resets = 0
                 var first = true
                 var total = 0, late = 0, dropped = 0, gaps = 0
                 var until = 0.0
@@ -279,47 +318,54 @@ private final class LiveInput {
                         }
                         if skip > 0 {
                             dropped += skip
-                            window = [Float](repeating:0,count:38400)
-                            tail = []
+                            dsp = MonitorDSP()
+                            if clips.isEmpty { mic = []; raw = []; hd = [] }
                         }
-                        window.removeFirst(count)
-                        window += pcm
-                        let frame = window
+                        let state = dsp
                         let begin = clock.systemUptime
-                        let job = Task.detached(priority:.userInitiated) { try runner.liveWindow(frame) }
-                        worker = job
-                        let wave = try await job.value
+                        let job = Task.detached(priority:.userInitiated) {
+                            var filter = state
+                            let frame = filter.push(pcm)
+                            let wave = try runner.liveWindow(frame)
+                            let pair = filter.join(wave,step:step,reference:ref)
+                            return (filter,pair.0,pair.1)
+                        }
+                        let pair = try await withTaskCancellationHandler(operation: { try await job.value }, onCancel: { job.cancel() })
+                        dsp = pair.0
                         guard generation == id else { return }
                         worker = nil
                         guard headphones, engine.isRunning,
                               let buf = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(step)),
                               let data = buf.floatChannelData?[0] else { throw XError("Check headphones and retry") }
                         buf.frameLength = AVAudioFrameCount(step)
-                        // Keep 20 ms for the next overlap without adding a gap.
-                        let base = left-320
-                        for j in 0..<step {
-                            var value = wave[base+j]
-                            if j < 320 {
-                                let t = Float(j)/320
-                                value = t*value + (1-t)*(tail.isEmpty ? 0 : tail[j])
+                        let play = monitorHD ? pair.2 : pair.1
+                        play.withUnsafeBufferPointer { data.update(from:$0.baseAddress!,count:step) }
+                        if compare && clips.isEmpty {
+                            mic += pcm
+                            raw += pair.1
+                            hd += pair.2
+                            if hd.count >= 80640 {
+                                clips = [Array(mic.prefix(80000)),Array(raw[640..<80640]),Array(hd[640..<80640])]
                             }
-                            data[j] = max(-0.9,min(0.9,value))
                         }
-                        tail = Array(wave[34240..<34560])
                         let now = clock.systemUptime
                         last = now
                         let cost = now-begin
                         total += 1
                         if cost > budget { late += 1 }
                         if !first && now > until+0.02 { gaps += 1 }
-                        let playAt = max(now,until)
-                        let delay = playAt-stamp+(first ? 0 : 0.24)+0.02+session.outputLatency
+                        let restart = skip > 0 || until-now > 0.30
+                        if restart { output.stop(); resets += 1; until = 0 }
+                        let playAt = first || restart ? now+0.08 : max(now,until)
+                        let delay = playAt-stamp+(first ? 0 : 0.24)+0.04+session.outputLatency
                         output.scheduleBuffer(buf,completionHandler:nil)
-                        if first { output.play() }
+                        if first || restart {
+                            output.play(at:AVAudioTime(hostTime:AVAudioTime.hostTime(forSeconds:playAt)))
+                        }
                         until = playAt+budget
                         first = false
                         status = "Live · " + runner.liveBackend
-                        stats = String(format:"Estimated delay %.2f s · compute %.2f / %.2f s\n%d chunks · %d late · %d dropped · %d estimated gaps",delay,cost,budget,total,late,dropped,gaps)
+                        stats = String(format:"Estimated delay %.2f s · compute %.2f / %.2f s\n%d chunks · %d late · %d dropped · %d estimated gaps\n%d queue resets",delay,cost,budget,total,late,dropped,gaps,resets)
                     }
                 } catch { if id == generation { stopLive(error.localizedDescription) } }
             }
@@ -327,6 +373,7 @@ private final class LiveInput {
     }
 
     func clear() {
+        clips = []; testRef = []; ioInfo = ""
         live = false
         armed = false
         stats = ""
@@ -524,7 +571,50 @@ private final class LiveInput {
 }
 
 
+private struct MonitorWAV: FileDocument {
+    static var readableContentTypes:[UTType] { [.wav] }
+    var bytes = Data()
+    init(configuration:ReadConfiguration) throws { bytes = configuration.file.regularFileContents ?? Data() }
+    init(_ x:[Float]) {
+        var d = Data()
+        func tag(_ s:String) { d.append(contentsOf:s.utf8) }
+        func put<T:FixedWidthInteger>(_ n:T) {
+            var v = n.littleEndian
+            withUnsafeBytes(of:&v){ d.append(contentsOf:$0) }
+        }
+        tag("RIFF"); put(UInt32(36+x.count*2)); tag("WAVEfmt ")
+        put(UInt32(16)); put(UInt16(1)); put(UInt16(1)); put(UInt32(16000))
+        put(UInt32(32000)); put(UInt16(2)); put(UInt16(16)); tag("data"); put(UInt32(x.count*2))
+        for v in x { put(Int16(max(-1,min(1,v))*32767)) }
+        bytes = d
+    }
+    func fileWrapper(configuration:WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents:bytes) }
+}
+
 struct ContentView: View {
+    @State private var exportDoc:MonitorWAV?
+    @State private var exporting = false
+    @State private var filename = ""
+    private let labels = ["Microphone","Live raw","Live HD","Offline HD"]
+    private var comparisons:some View {
+        Section("Compare the same five seconds") {
+            ForEach(lab.clips.indices,id: \.self) { i in
+                HStack {
+                    Button(labels[i],systemImage:"play.fill") { lab.listen(lab.clips[i],labels[i]) }
+                    Spacer()
+                    Button("WAV") {
+                        filename = "XVC7-" + labels[i]
+                        exportDoc = MonitorWAV(lab.clips[i])
+                        exporting = true
+                    }
+                }.buttonStyle(.borderless)
+            }
+            if lab.clips.count == 3 {
+                Button("Render offline HD comparison") { lab.offlineCheck() }
+            }
+            Text("Live clips are captured before headphone playback. WAV saves only the selected clip.").font(.caption)
+        }.disabled(lab.busy)
+    }
     @Environment(\.scenePhase) private var phase
     @StateObject private var lab = Lab()
     @State private var picking = false
@@ -558,7 +648,7 @@ struct ContentView: View {
                         Text("Original is the raw conversion. HD adjusts treble using your reference. Switch after playback without converting again.").font(.caption)
                         Button("Play " + lab.finish.rawValue, systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("X-VC 6 · Voice monitor and offline preview") }
+                } header: { Text("X-VC 7 · Voice monitor and offline preview") }
                 Section("1   Target voice") {
 
                     Button("Import reference", systemImage: "folder") { target = true; picking = true }
@@ -574,6 +664,9 @@ struct ContentView: View {
                 }.disabled(lab.busy)
                 Section("Live monitor · headphones required") {
                     if lab.lowPower { Text("Low Power Mode can cause gaps. Turn it off for live tests.").foregroundStyle(.orange) }
+                    Toggle("Prefer iPhone microphone",isOn:$lab.phoneMic).disabled(lab.busy)
+                    Toggle("Monitor in HD",isOn:$lab.enhanced).disabled(lab.busy)
+                    Toggle("Keep first 5 s in memory for comparison",isOn:$lab.compare).disabled(lab.busy)
                     Picker("Output interval",selection:$lab.interval) {
                         Text("1.60 s").tag(1600)
                         Text("1.20 s").tag(1200)
@@ -586,9 +679,12 @@ struct ContentView: View {
                         Button("Prepare live voice",systemImage:"headphones") { lab.prepareLive() }
                             .disabled(lab.busy || lab.reference == nil)
                     }
-                    if !lab.stats.isEmpty { Text(lab.stats).font(.caption.monospacedDigit()) }
-                    Text("Start at low volume. Uses Fast and Core ML with smooth joins and raw conversion. Shorter intervals reuse the 2.4 s window. If you hear gaps, use 1.60 s. Delay includes estimated playback queue and output latency.").font(.caption)
+                    if !lab.ioInfo.isEmpty { Text(lab.ioInfo).font(.caption).fixedSize(horizontal:false,vertical:true) }
+                    if !lab.stats.isEmpty { Text(lab.stats).font(.caption.monospacedDigit()).lineLimit(nil).fixedSize(horizontal:false,vertical:true) }
+                    if lab.live && !lab.clips.isEmpty { Text("Comparison ready · stop to review").font(.caption) }
+                    Text("Start at low volume. Uses Fast and Core ML with level control and quiet-room noise suppression. Shorter intervals reuse the 2.4 s window. If you hear gaps, use 1.60 s. Delay includes estimated playback queue and output latency.").font(.caption)
                 }
+                if !lab.live && !lab.clips.isEmpty { comparisons }
                 Section("2   Your phrase") {
                     Picker("Next take", selection: $lab.duration) {
                         Text("5 seconds").tag(5)
@@ -619,7 +715,11 @@ struct ContentView: View {
                 } footer: {
                     Text("All models included. No uploads or saved profiles. Leaving the app clears audio and cached speech features. X-VC · Original X-VC converter and codec weights in FluffyVoices graphs. An active model operation can take a moment to stop.")
                 }
-            }.navigationTitle("VoiceShift X-VC 6")
+            }.navigationTitle("VoiceShift X-VC 7")
+        }
+        .fileExporter(isPresented:$exporting,document:exportDoc,contentType:.wav,defaultFilename:filename) { outcome in
+            exportDoc = nil
+            if case .failure(let error) = outcome { lab.status = error.localizedDescription }
         }
         .fullScreenCover(isPresented: $picking) {
             ReferencePicker { url in
@@ -631,7 +731,7 @@ struct ContentView: View {
             lab.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in
-            if lab.live && !lab.armed && !lab.headphones && lab.status.hasPrefix("Live") { lab.stopLive("Headphones disconnected") }
+            if lab.live && !lab.armed && !lab.headphones && (lab.status.hasPrefix("Live") || lab.status.hasPrefix("Listening")) { lab.stopLive("Headphones disconnected") }
         }
         .onChange(of: phase) { _, next in if next == .background { lab.clear() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in lab.clear() }
