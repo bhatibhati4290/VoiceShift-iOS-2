@@ -1,0 +1,95 @@
+name: XVC diagnostics
+on:
+  push:
+    branches: [experiment/xvc-diagnostics]
+permissions:
+  contents: read
+jobs:
+  weights:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install -q onnx
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          python -u - <<'PY'
+          import torch,onnx,json,subprocess,hashlib,collections
+          def fetch(url,path,sha):
+              subprocess.run(['curl','-fsSL','--retry','3',url,'-o',path],check=True)
+              with open(path,'rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==sha
+          info=json.loads(subprocess.check_output(['curl','-fsSL','--retry','3','https://huggingface.co/api/models/chenxie95/X-VC?blobs=true']))
+          sha=next(f['lfs']['sha256'] for f in info['siblings'] if f['rfilename']=='xvc.pt')
+          print('DATA revision',info['sha'],sha)
+          fetch('https://huggingface.co/chenxie95/X-VC/resolve/'+info['sha']+'/xvc.pt','x.pt',sha)
+          x=torch.load('x.pt',map_location='cpu',weights_only=True,mmap=True)
+          def walk(d,p=''):
+              for k,v in d.items():
+                  if isinstance(v,dict):yield from walk(v,p+str(k)+'.')
+                  elif torch.is_tensor(v):yield p+str(k),v
+          t=dict(walk(x))
+          print('DATA keys',len(t),list(t)[:5],list(t)[-4:])
+          print('DATA groups',collections.Counter('.'.join(k.split('.')[:3]) for k in t).most_common(15))
+          def digest(a):return hashlib.sha256(a.tobytes()).digest()
+          hashes={digest(v.float().numpy()):k for k,v in t.items() if v.numel()>100}
+          for name,hashval in {"converter.onnx":"636a95d653b4b75a2007efc03f753cf7cb278364fc6e1442d5b076065dd14d3e","sac_decoder.onnx":"b66fe38f4298fd762b0414d513968d3cc97e55f4b2916db84e669c2e43563b9e","sac_encoder.onnx":"06ddc98b9d43b294b27b4ccfc43072257531c36d03f275e7103099cb563cedf5","semantic_tokenizer.onnx":"f615981a54172d4060da4255739c06e80b17d59ec879220c6a9834dff12b69c8","speaker_encoder.onnx":"13a1b5f83617b8ade46445317b4ad90e5a9f3c4238b1689b6c4a3c60444e6d34","flashsr.onnx":"e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"}.items():
+              if not name.startswith(('converter','sac')):continue
+              fetch('https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/'+name,name,hashval)
+              g=onnx.load(name).graph
+              match=total=0
+              missing=[]
+              for a in g.initializer:
+                  v=onnx.numpy_helper.to_array(a)
+                  if v.size<=100:continue
+                  total+=v.size
+                  if digest(v) in hashes or (v.ndim==2 and digest(v.T) in hashes):match+=v.size
+                  else:missing.append((a.name,v.shape))
+              print('DATA',name,match,total,'unmatched',len(missing),missing[:5])
+              print('DATA ops',collections.Counter(n.op_type for n in g.node).most_common(12))
+          PY
+  codec:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get Microsoft ONNX Runtime 1.22 for iOS and macOS
+        run: |
+          set -eu
+          cd RVCLab
+          curl --retry 3 -fsSL https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.22.0/microsoft.ml.onnxruntime.1.22.0.nupkg -o ort.zip
+          unzip -q ort.zip -d ort
+          ls -l ort/runtimes/{ios,osx-x64}/native/
+          unzip -q ort/runtimes/ios/native/onnxruntime.xcframework.zip -d unpack
+          cp -R "$(find unpack -name onnxruntime.xcframework -type d | head -1)" .
+          mkdir headers
+          cp "$(dirname "$(find onnxruntime.xcframework ort -name onnxruntime_cxx_api.h | head -1)")/"*.h headers/
+          ls headers
+          find onnxruntime.xcframework -name onnxruntime -type f | while read f; do echo "DATA $f"; strings "$f" | grep -Ei 'CoreMLExecutionProvider|CoreML provider is not|CoreMLExecutionProvider is not' | head -c 500 || true; echo; done
+          lib="$PWD/ort/runtimes/osx-x64/native"
+          ln -s libonnxruntime.dylib "$lib/libonnxruntime.1.22.0.dylib"
+          cat > probe.cpp <<'CPP'
+          #include "Bridge.h"
+          #include <cstdio>
+          #include <vector>
+          #include <chrono>
+          int main(){
+            for(int op: {2,4})for(int core:{0,1}){
+              auto start=std::chrono::steady_clock::now();
+              auto elapsed=[&](){return std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();};
+              void* p=seed_open(op==2?"sac_encoder.onnx":"sac_decoder.onnx",core);
+              if(!p){printf("DATA open %d %d %s\n",op,core,seed_error());continue;}
+              std::vector<float> x(op==2?38400:122880,.01f),y(op==2?122880:38400);
+              printf("DATA open %d %d %.3f\n",op,core,elapsed());
+              for(int i=0;i<2;i++){
+                start=std::chrono::steady_clock::now();
+                int n=seed_run(p,op,x.data(),x.size(),y.data(),y.size());
+                printf("DATA run %d %d %d %.3f %.300s\n",op,core,n,elapsed(),n<0?seed_error():"");if(n<0)break;
+              }
+              seed_close(p);
+            }
+          }
+          CPP
+          clang++ -std=c++17 -O2 -Iheaders Bridge.cpp probe.cpp -framework Accelerate -L "$lib" -lonnxruntime -Wl,-rpath,"$lib" -o probe
+          for f in sac_encoder.onnx sac_decoder.onnx; do curl -fsSL --retry 3 "https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/$f" -o "$f"; done
+          echo '06ddc98b9d43b294b27b4ccfc43072257531c36d03f275e7103099cb563cedf5  sac_encoder.onnx' | shasum -a 256 -c -
+          echo 'b66fe38f4298fd762b0414d513968d3cc97e55f4b2916db84e669c2e43563b9e  sac_decoder.onnx' | shasum -a 256 -c -
+          ./probe
