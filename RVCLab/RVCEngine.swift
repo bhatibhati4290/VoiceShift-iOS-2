@@ -63,8 +63,41 @@ final class RVCEngine {
         let padded = pad+x+pad
         let rows = stride(from:0,to:x.count,by:16000).map { Array(padded[$0..<($0+19200)]) }
         let result = try batch(5,rows,57600,{_ in})
+        // Preserve X-VC speech through band-limited interpolation. Only use
+        // FlashSR above the original band, with a local energy ceiling.
+        func lowpass(_ hz: Double) -> [Float] {
+            var taps = [Double]()
+            for k in -48...48 {
+                let p = Double.pi*Double(k)
+                let a = k == 0 ? hz/24000 : sin(p*hz/24000)/p
+                taps.append(a*(0.42+0.5*cos(p/48)+0.08*cos(p/24)))
+            }
+            let total = taps.reduce(0,+)
+            return taps.map{Float($0/total)}
+        }
+        let interp = lowpass(8000)
+        let reject = lowpass(8800)
         var y = [Float]()
-        for row in result { y.append(contentsOf:row[4800..<52800]) }
+        var speech:Float = 0, detail:Float = 0, mix:Float = 0
+        for (j,row) in result.enumerated() {
+            try Task.checkCancellation()
+            let origin = j*16000+1600
+            for t in 0..<48000 {
+                let i = t+4800
+                var base:Float = 0, low:Float = 0
+                for k in stride(from:t%3,to:97,by:3) {
+                    base += padded[origin+(t+48-k)/3]*interp[k]
+                }
+                base *= 3
+                for k in 0..<97 { low += row[i+48-k]*reject[k] }
+                let high = row[i]-low
+                speech += 0.002*(base*base-speech)
+                detail += 0.002*(high*high-detail)
+                let cap = min(Float(0.85),0.20*sqrt(max(0,speech)/(max(0,detail)+1e-9)))
+                mix += 0.005*(cap-mix)
+                y.append(base+high*mix)
+            }
+        }
         let e = y.reduce(Float.zero){$0+$1*$1}
         let peak = y.reduce(Float.zero){max($0,abs($1))}
         guard e.isFinite, e > 0.000001 else { throw XError("Invalid neural output") }

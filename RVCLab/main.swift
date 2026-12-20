@@ -46,8 +46,8 @@ do {
         let hd = try e.enhance(input)
         let mono = stride(from:0,to:hd.count,by:3).map{hd[$0]}
         let alignment = cosine(env(input),env(mono))
-        print("FlashSR alignment",alignment,hd.count)
-        precondition(hd.count==input.count*3 && hd.allSatisfy{$0.isFinite && abs($0)<1} && alignment>0.95)
+        print("FlashSR alignment",alignment,hd.count,"sample correlation",cosine(input,mono))
+        precondition(hd.count==input.count*3 && hd.allSatisfy{$0.isFinite && abs($0)<1} && alignment>0.95 && cosine(input,mono)>0.95)
         print("PASS FlashSR",alignment,hd.count)
     }
     print("PASS XVC",e.report)
