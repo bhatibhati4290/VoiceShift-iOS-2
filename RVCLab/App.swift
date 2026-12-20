@@ -144,7 +144,10 @@ private final class LiveInput {
     @Published var busy = false
     @Published var status = "Choose your target voice"
     @Published var duration = 5
-    @Published var quant = true
+    let variants=["Baseline · INT8 ×3","Standard · FP32 ×2","Detail · FP32 ×5","Short · 40 ms ×2"]
+    @Published var variant=1
+    @Published var language=0
+    let prompts=["क्या आप कल ठीक पाँच बजे स्टेशन पहुँच सकते हैं?","Please text me the exact time before you leave.","Kal meeting ke baad mujhe text kar dena, please."]
     @Published var reference:[Float]?
     @Published var referenceName = ""
     @Published var stats = ""
@@ -208,7 +211,7 @@ private final class LiveInput {
         live=monitor
         status="Encoding voice and opening models…"
         stats=""; ioInfo=""; clips=[]; labels=[]
-        let cached=vector, phrase=source, mode=quant
+        let cached=vector, phrase=source, mode=variant
         let start=ProcessInfo.processInfo.systemUptime
         let dir=Bundle.main.bundleURL
         task=Task {
@@ -223,13 +226,13 @@ private final class LiveInput {
                     try Task.checkCancellation()
                     if monitor {
                         let stream=try MeanEngine(dir,voice,mode)
-                        for i in 0..<4 { _ = try stream.step(Array(ref[i*2560..<(i+1)*2560])) }
+                        for i in 0..<4 { _ = try stream.step(Array(ref[i*stream.block..<(i+1)*stream.block])) }
                         stream.reset()
                         return (voice,stream,[])
                     }
                     guard let phrase else {throw XError("Choose a phrase")}
                     var clips=[phrase]
-                    for q in [true,false] {
+                    for q in 0...3 {
                         let runner=try MeanEngine(dir,voice,q)
                         clips.append(try runner.convert(phrase))
                     }
@@ -243,7 +246,7 @@ private final class LiveInput {
                     armed=true
                     status="Ready · connect headphones"
                 } else {
-                    labels=["Source","INT8","FP32"]
+                    labels=["Source"]+variants
                     clips=answer.2
                     status="Same phrase · both modes ready"
                     busy=false
@@ -258,7 +261,7 @@ private final class LiveInput {
         armed = false
         let id = generation
         do {
-            try session.setCategory(.playAndRecord,mode:.measurement,options:phoneMic ? [.allowBluetoothA2DP] : [.allowBluetoothA2DP,.allowBluetooth])
+            try session.setCategory(.playAndRecord,mode:.measurement,options:phoneMic ? [.allowBluetoothA2DP] : [.allowBluetoothA2DP,.allowBluetoothHFP])
             try session.setActive(true)
             if phoneMic {
                 guard let builtIn = session.availableInputs?.first(where:{$0.portType == .builtInMic}) else { throw XError("iPhone mic unavailable. Try automatic input.") }
@@ -281,7 +284,10 @@ private final class LiveInput {
             try engine.start()
             status = "Listening · speak now"
             let clock=ProcessInfo.processInfo
-            let label=quant ? "INT8":"FP32"
+            let label=variants[variant]
+            let block=runner.block
+            let budget=Double(block)/16000
+            let reserve=block==1280 ? 0.105:0.155
             task=Task {
                 var frames=0,late=0,gaps=0,dropped=0
                 var total=0.0,worst=0.0,until=0.0,origin=0.0
@@ -293,7 +299,7 @@ private final class LiveInput {
                     while generation==id {
                         try Task.checkCancellation()
                         guard headphones,engine.isRunning else {throw XError("Monitor stopped · check audio route")}
-                        guard let (pcm,stamp,skip)=try input.next(2560,step:2560) else {
+                        guard let (pcm,stamp,skip)=try input.next(block,step:block) else {
                             if clock.systemUptime-last>5 {throw XError("No microphone data")}
                             try await Task.sleep(nanoseconds:4_000_000)
                             continue
@@ -315,7 +321,7 @@ private final class LiveInput {
                         let cost=last-start
                         if wave.isEmpty {continue}
                         frames+=1;total+=cost;worst=max(worst,cost)
-                        if cost>0.16 {late+=1}
+                        if cost>budget {late+=1}
                         guard headphones,engine.isRunning,
                               let buf=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(wave.count)),
                               let data=buf.floatChannelData?[0] else {throw XError("Output unavailable")}
@@ -330,9 +336,9 @@ private final class LiveInput {
                             }
                         }
                         let now=clock.systemUptime
-                        if began && now>until+0.01 {gaps+=1}
+                        if began && now>until+0.01 {gaps+=1;output.stop();began=false}
                         // 100/120/120/240 ms synthesis bursts need initial playback reserve.
-                        let playAt=began ? max(until,now):now+0.16
+                        let playAt=began ? max(until,now):now+reserve
                         let delay=playAt-origin-Double(sent)/16000+session.outputLatency
                         output.scheduleBuffer(buf,completionHandler:nil)
                         if !began {
@@ -342,7 +348,7 @@ private final class LiveInput {
                         until=playAt+Double(wave.count)/16000
                         sent+=wave.count
                         status="Live · "+label
-                        stats=String(format:"Estimated delay %.0f ms\nMean %.0f · worst %.0f ms / 160 ms\n%d blocks · %d late · %d skipped · %d estimated gaps",1000*delay,1000*total/Double(frames),1000*worst,frames,late,dropped,gaps)
+                        stats=String(format:"Estimated delay %.0f ms\nMean %.0f · worst %.0f ms / %.0f ms\n%d blocks · %d late · %d skipped · %d estimated gaps",1000*delay,1000*total/Double(frames),1000*worst,1000*budget,frames,late,dropped,gaps)
                     }
                 } catch { if id==generation {stopLive(error.localizedDescription)} }
             }
@@ -517,7 +523,7 @@ struct ContentView: View {
                     Button(lab.labels[i],systemImage:"play.fill") { lab.listen(lab.clips[i],lab.labels[i]) }
                     Spacer()
                     Button("WAV") {
-                        filename = "MeanVC2-" + lab.labels[i]
+                        filename = "MeanVC2-T2-" + lab.labels[i]
                         exportDoc = MonitorWAV(lab.clips[i])
                         exporting = true
                     }
@@ -554,27 +560,33 @@ struct ContentView: View {
                 }.disabled(lab.busy)
                 Section("2   Live · headphones required") {
                     if lab.lowPower {Text("Turn off Low Power Mode for consistent timing.").foregroundStyle(.orange)}
-                    Picker("Conversion",selection:$lab.quant) {
-                        Text("INT8").tag(true)
-                        Text("FP32").tag(false)
-                    }.pickerStyle(.segmented)
+                    Picker("Conversion",selection:$lab.variant){
+                        ForEach(lab.variants.indices,id:\.self){i in Text(lab.variants[i]).tag(i)}
+                    }
+                    Text("Standard follows the two-step live recipe. Detail tests more steps. Short uses an 80 ms input and 40 ms synthesis with an INT8 decoder model.").font(.caption)
                     Toggle("Prefer iPhone microphone",isOn:$lab.phoneMic)
                     Button("Prepare live voice",systemImage:"headphones"){lab.prepare(true)}.disabled(lab.reference == nil)
                     Text("Start at low volume. Speak after starting the microphone. Stop to compare the first five seconds. Delay is an estimate including queued audio.").font(.footnote)
                 }.disabled(lab.busy)
                 if !lab.live && !lab.clips.isEmpty {comparisons}
                 Section("3   Same phrase comparison") {
+                    Picker("Practice phrase",selection:$lab.language) {
+                        Text("Hindi").tag(0)
+                        Text("English").tag(1)
+                        Text("Hinglish").tag(2)
+                    }.pickerStyle(.segmented)
+                    Text(lab.prompts[lab.language]).fixedSize(horizontal:false,vertical:true)
                     Button("Record 5 seconds",systemImage:"mic"){lab.record()}
                     Button("Import phrase · 5 seconds",systemImage:"folder"){target=false;picking=true}
                     if lab.source != nil {Text(lab.diagnostics).font(.caption)}
-                    Button("Compare INT8 and FP32"){lab.prepare(false)}.disabled(lab.source == nil || lab.reference == nil)
+                    Button("Compare all four modes"){lab.prepare(false)}.disabled(lab.source == nil || lab.reference == nil)
                 }.disabled(lab.busy)
                 Section {
                     Button("Stop and clear audio",role:.destructive){lab.clear()}
                 } footer: {
-                    Text("On device · 16 kHz · 160 ms input blocks. Backgrounding clears recordings. ASLP MeanVC2 · kiarina ONNX · Microsoft UniSpeech speaker encoder. See bundled notices.")
+                    Text("On device · 16 kHz · 80 or 160 ms input blocks. Backgrounding clears recordings. ASLP MeanVC2 · kiarina and Moonbox ONNX · Microsoft UniSpeech speaker encoder. See bundled notices.")
                 }
-            }.navigationTitle("MeanVC2 Test 1")
+            }.navigationTitle("MeanVC2 Test 2")
         }
         .fileExporter(isPresented:$exporting,document:exportDoc,contentType:.wav,defaultFilename:filename) { outcome in
             exportDoc = nil

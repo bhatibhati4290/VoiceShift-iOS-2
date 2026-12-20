@@ -6,6 +6,7 @@ struct XError: LocalizedError {
 }
 
 final class MeanEngine {
+    let block:Int
     let handle: UnsafeMutableRawPointer
     static func embed(_ dir:URL,_ x:[Float]) throws -> [Float] {
         var error = [CChar](repeating:0,count:1024)
@@ -16,18 +17,19 @@ final class MeanEngine {
         }
         return result
     }
-    init(_ dir:URL,_ vector:[Float],_ quant:Bool) throws {
+    init(_ dir:URL,_ vector:[Float],_ mode:Int) throws {
         var error = [CChar](repeating:0,count:1024)
-        guard vector.count == 256, let h = mean_create(dir.path,vector,quant ? 1:0,&error) else {
+        guard vector.count == 256, let h = mean_create(dir.path,vector,Int32(mode),&error) else {
             throw XError("Converter · " + String(cString:error))
         }
         handle=h
+        block=mode==3 ? 1280:2560
     }
     deinit { mean_close(handle) }
     func reset(){mean_reset(handle)}
     func step(_ x:[Float]) throws -> [Float] {
         try Task.checkCancellation()
-        guard x.count==2560 else { throw XError("Expected 160 ms") }
+        guard x.count==block else { throw XError("Incorrect block length") }
         var buffer = [Float](repeating:0,count:3840)
         var error = [CChar](repeating:0,count:1024)
         let n=mean_step(handle,x,&buffer,&error)
@@ -43,8 +45,8 @@ final class MeanEngine {
         reset()
         var out=[Float]()
         let data=x+[Float](repeating:0,count:12800)
-        for s in stride(from:0,through:data.count-2560,by:2560) {
-            out += try step(Array(data[s..<s+2560]))
+        for s in stride(from:0,through:data.count-block,by:block) {
+            out += try step(Array(data[s..<s+block]))
             if out.count>=x.count {break}
         }
         guard out.count>=x.count else {throw XError("Incomplete stream")}

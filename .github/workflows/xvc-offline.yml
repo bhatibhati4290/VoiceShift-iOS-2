@@ -1,8 +1,8 @@
-name: MeanVC2 Test 1
-run-name: MeanVC2 Test 1 on macOS 26
+name: MeanVC2 Test 2
+run-name: MeanVC2 Test 2 on macOS 26
 on:
   push:
-    branches: ['experiment/meanvc-ios-1']
+    branches: ['experiment/meanvc-ios-2']
     paths:
       - '.github/workflows/xvc-offline.yml'
       - 'RVCLab/**'
@@ -38,7 +38,7 @@ jobs:
           cd RVCLab
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.meanvc2test1 CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.meanvc2test2 CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -49,7 +49,7 @@ jobs:
           cd RVCLab
           lib="$PWD/ort/runtimes/osx-arm64/native"
           ln -sf libonnxruntime.dylib "$lib/libonnxruntime.1.dylib"
-          clang++ -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
+          clang++ -DMEAN_TEST -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
           swiftc -O -import-objc-header Bridge.h main.swift RVCEngine.swift Reference.swift Bridge.o -framework Accelerate -framework CoreML -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../RVCCheck
           otool -L ../RVCCheck
       - uses: actions/download-artifact@v4
@@ -64,17 +64,36 @@ jobs:
           path: Payload/RVCLab.app
           run-id: 50638255543
           github-token: ${{ github.token }}
-      - name: Verify both streaming engines
+      - name: Fetch pinned short model and verify hashes
+        run: |
+          set -eu
+          cd Payload/RVCLab.app
+          base=https://huggingface.co/moonbox-dev/MeanVC2-ONNX/resolve/efb0d9bcca3c96511e7a120d2f0f10d73d479610
+          for file in content_80ms.onnx dit_40ms.onnx; do curl -fsSL --retry 3 "$base/int8/$file" -o "$file"; done
+          echo "74466705219e625223b0584b5aced1fd0bdf1188149c4c09b5a9b1a029d9ff3c  content_80ms.onnx" | shasum -a 256 -c -
+          echo "ae5ecb1c244f2e667385a139860dfeea4b87c1abc17c3599b5cfd3b8ad8022fe  dit_40ms.onnx" | shasum -a 256 -c -
+          curl -fsSL --retry 3 "$base/NOTICE" -o MoonboxNOTICE.txt
+      - name: Verify streaming engines
         run: |
           set -eu
           app=Payload/RVCLab.app
           echo "MeanVC2 by ASLP-lab. Models from kiarina/MeanVC2-ONNX revision 2db97430c6e315a819daa30e255e14615205a3d1. Native host loop adapted from https://github.com/kiarina/meanvc2_onnx under Apache-2.0. Speaker encoder from UniSpeech, CC BY-SA 3.0. See NOTICE." > "$app/MeanVC2.txt"
           ./RVCCheck "$PWD/$app"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.meanvc2test1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check FP32 against pinned upstream streaming loop
+        run: |
+          set -eu
+          python -m pip install -q numpy onnxruntime==1.28.0 torch==2.8.0 torchaudio==2.8.0
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/ASLP-lab/MeanVC2/13acf84c1bf135ea5edad9c245b345289b06b33e/runtime/run_rt.py -o upstream.py
+          python -u RVCLab/parity.py
+          app=Payload/RVCLab.app
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.meanvc2test2
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
-          file=VoiceShift-MeanVC2-Test1-unsigned.ipa
+          file=VoiceShift-MeanVC2-Test2-unsigned.ipa
           zip -qr -6 "$file" Payload
           unzip -tq "$file"
           echo "SIZE $(stat -f %z "$file")"
@@ -83,6 +102,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          file=VoiceShift-MeanVC2-Test1-unsigned.ipa
-          gh release create "meanvc2-test1-$GITHUB_RUN_ID" "$file" --prerelease --title "MeanVC2 Test 1" --notes "Unsigned iPhone build. Use only with consent. Source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA SHA256 $(shasum -a 256 "$file")"
-          gh release view "meanvc2-test1-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
+          file=VoiceShift-MeanVC2-Test2-unsigned.ipa
+          gh release create "meanvc2-test2-$GITHUB_RUN_ID" "$file" --prerelease --title "MeanVC2 Test 2" --notes "Unsigned iPhone build. Use only with consent. Source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA SHA256 $(shasum -a 256 "$file")"
+          gh release view "meanvc2-test2-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
