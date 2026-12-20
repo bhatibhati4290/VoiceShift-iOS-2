@@ -43,3 +43,26 @@ precondition(offline.count==80000 && direct.count>=76800 && direct.count<=80000)
 let delta=zip(offline,direct).map{abs($0-$1)}.max()!
 print("live prefix max difference",delta)
 precondition(delta<0.001)
+
+let stable=SteadyInput.full(quiet)
+let start3=Date()
+let t3=try engine.convert(stable)
+print("Steady 5s compute", -start3.timeIntervalSinceNow,SteadyInput.summary(quiet))
+var blend=Consonants()
+let mixed=blend.add(stable,to:t3)
+var chain=SteadyInput(),filter=Consonants()
+var live3=[Float](),pending=[[Float]]()
+engine.reset()
+for i in stride(from:0,to:80000,by:1600) {
+    let z=chain.apply(Array(quiet[i..<i+1600]))
+    pending.append(z)
+    let w=try engine.step(z)
+    if !w.isEmpty {live3+=filter.add(pending.removeFirst(),to:w)}
+}
+let err3=zip(live3,mixed).map{abs($0-$1)}.max()!
+print("Test 3 live", live3.count,err3,"peak",mixed.map{abs($0)}.max()!)
+precondition(live3.count>=76800 && err3<0.001 && mixed.allSatisfy{$0.isFinite && abs($0)<=0.97})
+precondition(SteadyInput.full(silence)==silence && VoiceGain.level(stable)>VoiceGain.level(quiet))
+var hf=Consonants()
+let tone=(0..<1600).map{Float(sin(Double($0)*2*Double.pi*5500/16000)*0.1)}
+precondition(VoiceGain.level(hf.add(tone,to:Array(silence.prefix(1600))))>0.005)
