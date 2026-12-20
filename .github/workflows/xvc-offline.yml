@@ -1,8 +1,8 @@
-name: TVTSyn Test 1
-run-name: TVTSyn Test 1 on macOS 26
+name: TVTSyn Test 2
+run-name: TVTSyn Test 2 on macOS 26
 on:
   push:
-    branches: ['experiment/tvtsyn-ios-1']
+    branches: ['experiment/tvtsyn-ios-2']
     paths:
       - '.github/workflows/xvc-offline.yml'
       - 'RVCLab/**'
@@ -38,7 +38,7 @@ jobs:
           cd RVCLab
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.tvtsyn1 CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.tvtsyn2 CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -69,11 +69,11 @@ jobs:
           echo "TVTSyn by Waris Quamer, Mu-Ruei Tseng, Ghady Nasrallah and Ricardo Gutierrez-Osuna. CC BY-NC 4.0. https://github.com/PSI-TAMU/TVTSyn and https://huggingface.co/warisqr007/TVTSyn. Adapted for iOS with a native streaming loop. SpeechBrain x-vector and ECAPA speaker models adapted to joint fixed-length ONNX, Apache 2.0. See TVTNotices.txt and sources.json." > "$app/Attribution.txt"
           test -s "$app/TVT-LICENSE"
           ./RVCCheck "$PWD/$app"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.tvtsyn1
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.tvtsyn2
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
-          file=VoiceShift-TVTSyn-Test1-unsigned.ipa
+          file=VoiceShift-TVTSyn-Test2-unsigned.ipa
           zip -qr -6 "$file" Payload
           unzip -tq "$file"
           echo "SIZE $(stat -f %z "$file")"
@@ -82,6 +82,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          file=VoiceShift-TVTSyn-Test1-unsigned.ipa
-          gh release create "tvtsyn-test1-$GITHUB_RUN_ID" "$file" --target "$GITHUB_SHA" --prerelease --title "TVTSyn Test 1" --notes "Unsigned noncommercial test. TVTSyn by Quamer et al. CC BY-NC 4.0. Use only with consent. Source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA SHA256 $(shasum -a 256 "$file")"
-          gh release view "tvtsyn-test1-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
+          file=VoiceShift-TVTSyn-Test2-unsigned.ipa
+          gh release create "tvtsyn-test2-$GITHUB_RUN_ID" "$file" --target "$GITHUB_SHA" --prerelease --title "TVTSyn Test 2" --notes "Unsigned noncommercial test. TVTSyn by Quamer et al. CC BY-NC 4.0. Use only with consent. Source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA SHA256 $(shasum -a 256 "$file")"
+          gh release view "tvtsyn-test2-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
