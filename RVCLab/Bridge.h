@@ -3,7 +3,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-void *seed_open(const char *path);
+void *seed_open(const char *path, int core);
 void seed_close(void *session);
 const char *seed_error(void);
 int features(int mode,const float *x,int len,const float *table,float *out);

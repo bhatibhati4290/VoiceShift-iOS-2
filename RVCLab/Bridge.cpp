@@ -7,12 +7,13 @@
 #include <stdexcept>
 static thread_local std::string message;
 const char *seed_error() { return message.c_str(); }
-void *seed_open(const char *path) {
+void *seed_open(const char *path, int core) {
     try {
         static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "RVCLab");
         Ort::SessionOptions opts;
         opts.SetIntraOpNumThreads(2);
         opts.DisableCpuMemArena();
+        if(core) opts.AppendExecutionProvider("CoreML", {{"ModelFormat","MLProgram"},{"MLComputeUnits","ALL"}});
         opts.AddConfigEntry("session.disable_prepacking","1");
         opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
         // Byte planes let ZIP compress floating point weights without quantization.
@@ -106,24 +107,25 @@ int32_t seed_run(void *p,int op,const float *x,int64_t n,float *y,int32_t capaci
             names.push_back(name);
             args.push_back(Ort::Value::CreateTensor<float>(mem,const_cast<float*>(x+pos),size,shape.data(),shape.size())); pos+=size;
         };
-        int32_t mask[120]; std::fill_n(mask,120,1);
-        int64_t ids[15], shape[]={1,120},tok[]={1,15};
+        int32_t mask[240]; std::fill_n(mask,240,1);
+        int64_t ids[30], shape[]={1,240},tok[]={1,30};
         const char *out=nullptr;
         if(op==0){add("fbank",{1,n/80,80});out="embedding";}
         if(op==1){
-            add("input_features",{1,128,120});
+            add("input_features",{1,128,240});
             names.push_back("attention_mask");
-            args.push_back(Ort::Value::CreateTensor<int32_t>(mem,mask,120,shape,2));out="speech_tokens";
+            args.push_back(Ort::Value::CreateTensor<int32_t>(mem,mask,240,shape,2));out="speech_tokens";
         }
-        if(op==2){add("waveform",{1,1,19200});out="latents";}
-        if(op==3 && n>15+61440+192){
-            for(int i=0;i<15;i++) ids[i]=int64_t(x[i]);
-            pos=15; names.push_back("speech_tokens");
-            args.push_back(Ort::Value::CreateTensor<int64_t>(mem,ids,15,tok,2));
-            add("source_latents",{1,1024,60});
+        if(op==2){add("waveform",{1,1,38400});out="latents";}
+        if(op==3 && n>30+122880+192){
+            for(int i=0;i<30;i++) ids[i]=int64_t(x[i]);
+            pos=30; names.push_back("speech_tokens");
+            args.push_back(Ort::Value::CreateTensor<int64_t>(mem,ids,30,tok,2));
+            add("source_latents",{1,1024,120});
             add("frame_condition",{1,128,(n-pos-192)/128});add("speaker_condition",{1,192});out="converted_latents";
         }
-        if(op==4){add("latents",{1,1024,60});out="waveform";}
+        if(op==4){add("latents",{1,1024,120});out="waveform";}
+        if(op==5){add("audio_values",{1,n});out="reconstruction";}
         if(!out||pos!=n) throw std::runtime_error("Invalid X-VC input");
         auto values=static_cast<Ort::Session*>(p)->Run(Ort::RunOptions{nullptr},names.data(),args.data(),args.size(),&out,1);
         auto len=values[0].GetTensorTypeAndShapeInfo().GetElementCount();

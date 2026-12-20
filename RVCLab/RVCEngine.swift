@@ -6,7 +6,7 @@ struct XError: LocalizedError {
 }
 
 final class RVCEngine {
-    static let names=["speaker_encoder","semantic_tokenizer_1200","sac_encoder","converter_1200","sac_decoder"]
+    static let names=["speaker_encoder","semantic_tokenizer","sac_encoder","converter","sac_decoder","flashsr"]
     let dir:URL
     let filters:[Float]
     var report=""
@@ -27,12 +27,24 @@ final class RVCEngine {
         _=features(op,x,Int32(x.count),filters,&output)
         return output
     }
+    var coreRequested = false
+    var fellBack = false
     func batch(_ op:Int,_ rows:[[Float]],_ count:Int,_ progress:(String)->Void)throws->[[Float]] {
+        if coreRequested && (op == 2 || op == 4) {
+            do { return try execute(op,rows,count,1,progress) }
+            catch {
+                try Task.checkCancellation()
+                fellBack = true
+            }
+        }
+        return try execute(op,rows,count,0,progress)
+    }
+    func execute(_ op:Int,_ rows:[[Float]],_ count:Int,_ core:Int32,_ progress:(String)->Void)throws->[[Float]] {
         try Task.checkCancellation()
-        let label=["Reference","Words","Audio","Voice","Synthesis"][op]
+        let label=["Reference","Words","Audio","Voice","Synthesis","FlashSR"][op]
         progress(label+" · loading")
         let path=dir.appendingPathComponent(Self.names[op]+".onnx").path
-        guard let ptr=seed_open(path) else {throw XError(label+": "+String(cString:seed_error()))}
+        guard let ptr=seed_open(path,core) else {throw XError(label+": "+String(cString:seed_error()))}
         defer { seed_close(ptr) }
         var out=[[Float]]()
         for (i,row) in rows.enumerated() {
@@ -44,6 +56,20 @@ final class RVCEngine {
             out.append(v)
         }
         return out
+    }
+    func enhance(_ x:[Float]) throws -> [Float] {
+        guard !x.isEmpty, x.count % 16000 == 0 else { throw XError("Unexpected input duration") }
+        let pad = [Float](repeating:0,count:1600)
+        let padded = pad+x+pad
+        let rows = stride(from:0,to:x.count,by:16000).map { Array(padded[$0..<($0+19200)]) }
+        let result = try batch(5,rows,57600,{_ in})
+        var y = [Float]()
+        for row in result { y.append(contentsOf:row[4800..<52800]) }
+        let e = y.reduce(Float.zero){$0+$1*$1}
+        let peak = y.reduce(Float.zero){max($0,abs($1))}
+        guard e.isFinite, e > 0.000001 else { throw XError("Invalid neural output") }
+        let gain = min(0.95/peak,sqrt(3*x.reduce(Float.zero){$0+$1*$1}/e))
+        return y.map{$0*gain}
     }
     func clean(_ x:[Float])->[Float] {
         var a=0.0,b=0.0
@@ -58,26 +84,39 @@ final class RVCEngine {
         let gain=0.85/max(0.001,y.reduce(Float.zero){max($0,abs($1))})
         return y.map{$0*gain}
     }
-    func convert(source:[Float],reference:[Float],full:Bool=true,prepared:Bool=false,longer:Bool=false,progress:(String)->Void)throws->[Float]{
+    func convert(source:[Float],reference:[Float],full:Bool=true,prepared:Bool=false,longer:Bool=false,blend:Bool=false,core:Bool=false,progress:(String)->Void)throws->[Float]{
         guard [80000,240000].contains(source.count),reference.count>=80000 else {throw XError("Invalid clip length")}
+        coreRequested = core
+        fellBack = false
         let clock=ProcessInfo.processInfo
         let t=clock.systemUptime
         let voice=Array(reference.prefix(128000))
         let ref=prepared ? voice : clean(voice)
         let cond=spec(1,ref)
-        let emb=try batch(0,[spec(0,ref)],192,progress)[0]
-        let step = longer ? 12800 : 10240
-        let left = 16640-step
-        let pad=[Float](repeating:0,count:left)+(prepared ? source : clean(source))+[Float](repeating:0,count:19200)
-        let windows=stride(from:0,to:source.count,by:step).map { Array(pad[$0..<$0+19200]) }
+        var rows = [spec(0,ref)]
+        if blend && ref.count == 128000 {
+            rows += [spec(0,Array(ref.prefix(80000))),spec(0,Array(ref.suffix(80000)))]
+        }
+        let vectors = try batch(0,rows,192,progress)
+        var emb = vectors[0]
+        if vectors.count == 3 {
+            let magnitude = sqrt(emb.reduce(Float.zero){$0+$1*$1})
+            for i in emb.indices { emb[i] = emb[i]*0.5 + (vectors[1][i]+vectors[2][i])*0.25 }
+            let scale = magnitude / max(1e-8,sqrt(emb.reduce(Float.zero){$0+$1*$1}))
+            emb = emb.map{$0*scale}
+        }
+        let step = longer ? 30720 : 25600
+        let left = 34560-step
+        let pad=[Float](repeating:0,count:left)+(prepared ? source : clean(source))+[Float](repeating:0,count:38400)
+        let windows=stride(from:0,to:source.count,by:step).map { Array(pad[$0..<$0+38400]) }
         let t1=clock.systemUptime
-        let ids=try batch(1,windows.map{spec(2,$0)},15,progress)
+        let ids=try batch(1,windows.map{spec(2,$0)},30,progress)
         let t2=clock.systemUptime
-        let z=try batch(2,windows,61440,progress)
+        let z=try batch(2,windows,122880,progress)
         var args=[[Float]]()
         for i in z.indices {args.append(ids[i]+z[i]+cond+emb)}
-        let values=try batch(3,args,61440,progress)
-        let waves=try batch(4,values,19200,progress)
+        let values=try batch(3,args,122880,progress)
+        let waves=try batch(4,values,38400,progress)
         var y=[Float]()
         for (i,w) in waves.enumerated(){
             if i>0 && full {
@@ -87,13 +126,14 @@ final class RVCEngine {
                     y[pos+j]=y[pos+j]*(1-weight)+w[left-320+j]*weight
                 }
             }
-            y.append(contentsOf:w[left..<16640])
+            y.append(contentsOf:w[left..<34560])
         }
         y.removeLast(y.count-source.count)
         let peak=y.reduce(Float.zero){max($0,abs($1))}
         guard peak>0.0001, y != source else { throw XError("Conversion produced no usable audio") }
         let end=clock.systemUptime
         report=String(format:"X-VC · %.2f s total\nReference %.2f s · Tokens %.2f s · Audio %.2f s",end-t,t1-t,t2-t1,end-t2)
+        if core { report += fellBack ? "\nCore ML attempted · CPU fallback" : "\nCore ML requested for codec" }
         return prepared ? y : y.map{$0*min(60,0.85/peak)}
     }
 }
