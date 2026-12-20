@@ -78,10 +78,16 @@ enum VoiceProfile {
         if values.count >= 2 * size - 512 && values.count < 2 * size {
             values += Array(repeating: 0, count: 2 * size - values.count)
         }
-        return try referenceBlocks(values)
+        guard values.count >= 2*size else { throw ProfileFailure.tooShort }
+        _ = try select(values)
+        return values
     }
 
-    static func referenceBlocks(_ samples: [Float]) throws -> [Float] {
+    static func referenceBlocks(_ samples: [Float], choice:Int = 0) throws -> [Float] {
+        if choice != 0 {
+            let start = choice == 1 ? 0 : samples.count-size
+            return try select(Array(samples[start..<(start+size)]))
+        }
         let first = try select(samples)
         // Prefer contiguous speech. Reject clipping before normalization.
         var best = first
@@ -113,7 +119,7 @@ enum VoiceProfile {
     }
 
     static func phraseSamples(_ samples: [Float]) throws -> [Float] {
-        if samples.count == size { return try select(samples) }
+        if samples.count == size { guard samples.allSatisfy({$0.isFinite}), samples.contains(where:{abs($0)>0.0001}) else {throw ProfileFailure.weak}; return samples }
         guard samples.count == 3*size, samples.allSatisfy({ $0.isFinite }) else { throw ProfileFailure.invalid }
         _ = try select(samples)
         let peak = samples.reduce(Float.zero) { max($0,abs($1)) }
@@ -184,3 +190,52 @@ enum Levels {
     }
 }
 
+
+struct VoiceGain {
+    private(set) var gain:Float = 1
+    private var started=false
+    static func level(_ x:[Float])->Float {
+        sqrt(x.reduce(Float.zero){$0+$1*$1}/Float(max(1,x.count)))
+    }
+    static func db(_ rms:Float)->Double {20*log10(Double(max(0.00001,rms)))}
+    mutating func process(_ x:[Float])->[Float] {
+        let rms=Self.level(x)
+        let peak=x.reduce(Float.zero){max($0,abs($1))}
+        let active=rms>0.00065 && peak>0.002
+        let target:Float = active ? min(24,max(0.4,0.075/rms)) : min(1,gain)
+        if active && !started {gain=target;started=true}
+        var y=x
+        let speed:Float = target<gain ? 0.003 : 0.00065
+        for i in x.indices {
+            gain += (target-gain)*speed
+            let z=x[i]*gain, a=abs(z)
+            if a>0.48 {
+                let d=a-0.48
+                y[i]=(z<0 ? -1:1)*(0.48+0.46*d/(0.46+d))
+            } else {y[i]=z}
+        }
+        return y
+    }
+    static func adjusted(_ x:[Float])->[Float] {
+        var state=VoiceGain(),out=[Float]()
+        for i in stride(from:0,to:x.count,by:1600) {
+            out += state.process(Array(x[i..<min(i+1600,x.count)]))
+        }
+        return out
+    }
+    static func report(_ x:[Float],_ y:[Float])->String {
+        let a=Levels.blocks(x),b=Levels.blocks(y)
+        guard !a.isEmpty,a.count==b.count else {return "Check clip lengths"}
+        let floor=max(0.00065,(a.max() ?? 0)*0.055)
+        var run=0,loss=0,speech=0
+        for i in a.indices {
+            let active=a[i]>floor
+            if active {speech+=1}
+            let near = b[max(0,i-2)...min(i+2,b.count-1)].max() ?? 0
+            run = active && near<0.0015 ? run+1 : 0
+            if run==4 {loss+=1}
+        }
+        let info=speech<5 ? "Input too quiet" : "Possible dips ≥80 ms: \(loss)"
+        return String(format:"%.0f dBFS · ",db(level(y)))+info
+    }
+}
