@@ -66,3 +66,21 @@ precondition(SteadyInput.full(silence)==silence && VoiceGain.level(stable)>Voice
 var hf=Consonants()
 let tone=(0..<1600).map{Float(sin(Double($0)*2*Double.pi*5500/16000)*0.1)}
 precondition(VoiceGain.level(hf.add(tone,to:Array(silence.prefix(1600))))>0.005)
+
+for clarity in [false,true] {
+    let t=Date()
+    let result=Hybrid.offline(stable,t3,clarity:clarity)
+    let elapsed = -t.timeIntervalSinceNow
+    var dsp=Hybrid(), replay=[Float]()
+    for i in stride(from:0,to:80000,by:1600) {
+        replay+=dsp.render(Array(stable[i..<i+1600]),Array(t3[i..<i+1600]),clarity:clarity)
+    }
+    let diff=zip(replay.dropFirst(160),result).map{abs($0-$1)}.max()!
+    let bypass=Hybrid.offline(stable,stable,clarity:clarity)
+    let residual=zip(stable,bypass).map{abs($0-$1)}.max()!
+    let change=zip(result,t3).map{abs($0-$1)}.max()!
+    print("Hybrid clarity",clarity,"time",elapsed,"stream error",diff,"reconstruction",residual,"change",change,"RMS",VoiceGain.level(result))
+    precondition(result.count==80000 && replay.count==80000 && diff<0.0001 && residual<0.0001 && change>0.0001)
+    precondition(result.allSatisfy{$0.isFinite && abs($0)<=0.961} && VoiceGain.level(result)>0.0001)
+    precondition(Hybrid.offline(silence,silence,clarity:clarity)==silence)
+}

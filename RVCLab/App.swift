@@ -144,7 +144,7 @@ private final class LiveInput {
     @Published var busy = false
     @Published var status = "Choose your target voice"
     @Published var duration = 5
-    let variants=["Test 2","Steady","Detail"]
+    let variants=["Baseline","Identity","Clarity"]
     @Published var shorter=false
     @Published var choice=0
     @Published var level:Double = -100
@@ -254,15 +254,14 @@ private final class LiveInput {
                             let segment=try VoiceProfile.referenceBlocks(allRefs,choice:n)
                             let v=try TVTEngine.embed(dir,segment)
                             let stream=try TVTEngine(dir,v,0)
-                            clips.append(try stream.convert(steady))
+                            clips.append(Hybrid.offline(steady,try stream.convert(steady),clarity:false))
                         }
                     } else {
                         let runner=try TVTEngine(dir,voice,0)
-                        clips.append(try runner.convert(VoiceGain.adjusted(phrase)))
-                        let enhanced=try runner.convert(steady)
-                        clips.append(enhanced)
-                        var high=Consonants()
-                        clips.append(high.add(steady,to:enhanced))
+                        let base=try runner.convert(steady)
+                        clips.append(base)
+                        clips.append(Hybrid.offline(steady,base,clarity:false))
+                        clips.append(Hybrid.offline(steady,base,clarity:true))
                         clips.append(steady)
                     }
                     return (voice,nil,clips)
@@ -275,7 +274,7 @@ private final class LiveInput {
                     armed=true
                     status="Ready · connect headphones"
                 } else {
-                    let names=windows ? ["Best · Steady","First · Steady","Last · Steady"] : ["Test 2 Auto","Steady","Detail · source treble","Adjusted input"]
+                    let names=windows ? ["Best · Identity","First · Identity","Last · Identity"] : ["Test 3 baseline","Hybrid Identity","Hybrid Clarity","Adjusted input"]
                     labels=(replay ? previous : ["Source"])+names
                     clips=(replay ? saved : [answer.2[0]])+Array(answer.2.dropFirst())
                     status="Same phrase · comparison ready"
@@ -324,7 +323,7 @@ private final class LiveInput {
                 var sent=0
                 var last=clock.systemUptime
                 var mic=[Float](),converted=[Float]()
-                var gain=VoiceGain(), steady=SteadyInput(), detail=Consonants(), pending=[[Float]]()
+                var gain=VoiceGain(), steady=SteadyInput(), detail=Hybrid(), pending=[[Float]]()
                 var began=false
                 do {
                     while generation==id {
@@ -337,14 +336,14 @@ private final class LiveInput {
                         }
                         if skip>0 {
                             dropped+=skip;output.stop();began=false;sent=0;origin=0
-                            mic=[];converted=[];gain=VoiceGain();steady=SteadyInput();detail=Consonants();pending=[]
+                            mic=[];converted=[];gain=VoiceGain();steady=SteadyInput();detail=Hybrid();pending=[]
                         }
                         if origin==0 {origin=stamp}
                         if clips.isEmpty {mic+=pcm}
-                        let samples=selected==0 ? gain.process(pcm) : steady.apply(pcm)
-                        if selected==2 {pending.append(samples)}
+                        let samples=steady.apply(pcm)
+                        if selected>0 {pending.append(samples)}
                         level=VoiceGain.db(VoiceGain.level(pcm))
-                        gainDB=VoiceGain.db(selected==0 ? gain.gain : steady.gain)
+                        gainDB=VoiceGain.db(steady.gain)
                         let start=clock.systemUptime
                         let job=Task.detached(priority:.userInitiated) {
                             if skip>0 {runner.reset()}
@@ -353,13 +352,15 @@ private final class LiveInput {
                         var wave=try await withTaskCancellationHandler(operation:{try await job.value},onCancel:{job.cancel()})
                         guard generation==id else {return}
                         last=clock.systemUptime
-                        let cost=last-start
+                        
                         if wave.isEmpty {continue}
-                        if selected==2 {
+                        if selected>0 {
                             guard let aligned=pending.first, aligned.count==wave.count else {throw XError("Alignment error")}
-                            wave=detail.add(aligned,to:wave)
+                            wave=detail.render(aligned,wave,clarity:selected==2)
                             pending.removeFirst()
                         }
+                        last=clock.systemUptime
+                        let cost=last-start
                         frames+=1;total+=cost;worst=max(worst,cost)
                         if cost>budget {late+=1}
                         guard headphones,engine.isRunning,
@@ -388,7 +389,7 @@ private final class LiveInput {
                         until=playAt+Double(wave.count)/16000
                         sent+=wave.count
                         status="Live · "+label
-                        stats=String(format:"Estimated delay %.0f ms\nMean %.0f · worst %.0f ms / %.0f ms\n%d blocks · %d late · %d skipped · %d estimated gaps",1000*delay,1000*total/Double(frames),1000*worst,1000*budget,frames,late,dropped,gaps)
+                        stats=String(format:"Estimated delay %.0f ms\nMean %.0f · worst %.0f ms / %.0f ms\n%d blocks · %d late · %d skipped · %d estimated gaps",1000*delay+(selected>0 ? 10 : 0),1000*total/Double(frames),1000*worst,1000*budget,frames,late,dropped,gaps)
                     }
                 } catch { if id==generation {stopLive(error.localizedDescription)} }
             }
@@ -576,7 +577,7 @@ struct ContentView: View {
             if lab.labels.first=="Microphone" && lab.clips.count==2 {
                 Button("Compare same mic clip offline"){lab.prepare(false,replay:true)}
             }
-            Text("Detail includes original high frequencies and may reveal your natural voice. Dips are estimates.").font(.caption)
+            Text("Both hybrids retain source information. Clarity keeps your pitch. Dips are estimates.").font(.caption)
         }.disabled(lab.busy)
     }
     @Environment(\.scenePhase) private var phase
@@ -624,20 +625,20 @@ struct ContentView: View {
                     Button("Record 5 seconds",systemImage:"mic"){lab.record()}
                     Button("Import phrase · 5 seconds",systemImage:"folder"){target=false;picking=true}
                     if lab.source != nil {Text(lab.diagnostics).font(.caption)}
-                    Text("Steady filters rumble and smooths gain. Detail adds some original high frequencies and may reveal your voice.").font(.caption)
+                    Text("Identity shapes the converted voice using your speech and restores attacks. Clarity shapes your original voice using the conversion. Both can reveal your natural voice.").font(.caption)
                     Button("Compare three reference windows"){lab.prepare(false,windows:true)}.disabled(lab.source == nil || lab.reference == nil)
-                    Button("Compare Test 2, Steady and Detail"){lab.prepare(false)}.disabled(lab.source == nil || lab.reference == nil)
+                    Button("Compare baseline and both hybrids"){lab.prepare(false)}.disabled(lab.source == nil || lab.reference == nil)
                 }.disabled(lab.busy)
                 if !lab.live && !lab.clips.isEmpty {comparisons}
                 Section("3   Live · headphones required") {
                     if lab.lowPower {Text("Turn off Low Power Mode for consistent timing.").foregroundStyle(.orange)}
                     Text("Experimental · 100 ms blocks. Test the recorded phrase first.").font(.caption)
                     Picker("Live input",selection:$lab.variant) {
-                        Text("Test 2").tag(0)
-                        Text("Steady").tag(1)
-                        Text("Detail").tag(2)
+                        Text("Baseline").tag(0)
+                        Text("Identity").tag(1)
+                        Text("Clarity").tag(2)
                     }.pickerStyle(.segmented)
-                    if lab.variant==2 {Text("Detail blends in original speech treble.").font(.caption)}
+                    if lab.variant>0 {Text("Hybrid modes can reveal your original voice.").font(.caption)}
                     Toggle("Shorter playback buffer",isOn:$lab.shorter)
                     Text("45 ms instead of 100 ms. Turn off if you hear gaps.").font(.caption)
                     Toggle("Prefer iPhone microphone",isOn:$lab.phoneMic)
@@ -649,7 +650,7 @@ struct ContentView: View {
                 } footer: {
                     Text("On device · 16 kHz. Backgrounding clears recordings. TVTSyn by Quamer et al. · CC BY-NC 4.0 · SpeechBrain. For noncommercial tests with permission.")
                 }
-            }.navigationTitle("TVTSyn Test 3")
+            }.navigationTitle("VoiceShift Hybrid V1")
         }
         .fileExporter(isPresented:$exporting,document:exportDoc,contentType:.wav,defaultFilename:filename) { outcome in
             exportDoc = nil
