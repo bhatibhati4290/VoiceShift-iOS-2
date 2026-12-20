@@ -1,0 +1,35 @@
+name: Native codec
+on:
+  push:
+    branches: [experiment/xvc-ios-5]
+    paths: ['.github/workflows/xvc5-core.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: OriginalXVC4
+          run-id: 50614463550
+          github-token: ${{ github.token }}
+      - run: |
+          pip install -q torch==2.7.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q coremltools==8.3.0 onnx==1.17.0 onnxruntime==1.22.0 numpy==1.26.4
+          python -u - <<'PY'
+          import torch,onnx,onnxruntime as ort,numpy as np,coremltools as ct,hashlib,collections
+          import torch.nn.functional as F
+          torch.set_num_threads(2)
+          for f,sha in [('sac_encoder','d5daabfcaac9ba9ba088859545b192125fa21aeae217be88294fce9983f78c1c'),('sac_decoder','223c9d855902cb246ddedece3b6f3ea14200684763aa1e10cd13d2a51af4b1eb')]:
+              with open(f+'.onnx','rb') as fil:assert hashlib.file_digest(fil,'sha256').hexdigest()==sha
+              g=onnx.load(f+'.onnx').graph
+              print('DATA',f,collections.Counter(n.op_type for n in g.node))
+              attrs=lambda n:{a.name:onnx.helper.get_attribute_value(a) for a in n.attribute}
+              for n in list(g.node)[:65]:print('OP',n.op_type,list(n.input),list(n.output),str(attrs(n))[:150] if n.op_type!='Constant' else onnx.numpy_helper.to_array(attrs(n)['value']))
+              print('DATA conv',set(str(attrs(n)) for n in g.node if n.op_type=='ConvTranspose'))
+          PY
