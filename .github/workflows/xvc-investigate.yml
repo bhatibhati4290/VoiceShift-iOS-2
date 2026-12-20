@@ -30,10 +30,27 @@ jobs:
           print('DATA groups',collections.Counter('.'.join(k.split('.')[:3]) for k in t).most_common(15))
           def digest(a):return hashlib.sha256(a.tobytes()).digest()
           hashes={digest(v.float().numpy()):k for k,v in t.items() if v.numel()>100}
+          for k,a in list(t.items()):
+              if k.endswith('.parametrizations.weight.original0'):
+                  v=t[k[:-1]+'1']
+                  hashes[digest(torch._weight_norm(v,a,0).numpy())]=k
           for name,hashval in {"converter.onnx":"636a95d653b4b75a2007efc03f753cf7cb278364fc6e1442d5b076065dd14d3e","sac_decoder.onnx":"b66fe38f4298fd762b0414d513968d3cc97e55f4b2916db84e669c2e43563b9e","sac_encoder.onnx":"06ddc98b9d43b294b27b4ccfc43072257531c36d03f275e7103099cb563cedf5","semantic_tokenizer.onnx":"f615981a54172d4060da4255739c06e80b17d59ec879220c6a9834dff12b69c8","speaker_encoder.onnx":"13a1b5f83617b8ade46445317b4ad90e5a9f3c4238b1689b6c4a3c60444e6d34","flashsr.onnx":"e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"}.items():
               if not name.startswith(('converter','sac')):continue
               fetch('https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/'+name,name,hashval)
               g=onnx.load(name).graph
+              if name.startswith('sac'):
+                  prefix='acoustic_'+name[4:-5]+'.'
+                  for root in ['generator.','ema_generator.ema_model.']:
+                      diffs=[]
+                      for a in g.initializer:
+                          key=root+prefix+a.name
+                          if key in t:
+                              v=onnx.numpy_helper.to_array(a)
+                              q=t[key].float().numpy()
+                              if v.size==q.size:
+                                  import numpy as np
+                                  diffs.append(float(np.linalg.norm(v.flatten()-q.flatten())/max(1e-9,np.linalg.norm(q))))
+                      print('DATA direct',name,root,len(diffs),np.median(diffs) if diffs else None)
               match=total=0
               missing=[]
               for a in g.initializer:
@@ -72,7 +89,7 @@ jobs:
           #include <vector>
           #include <chrono>
           int main(){
-            for(int op: {2,4})for(int core:{0,1}){
+            for(int op: {2,4}){ std::vector<float> baseline; for(int core:{0,1}){
               auto start=std::chrono::steady_clock::now();
               auto elapsed=[&](){return std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();};
               void* p=seed_open(op==2?"sac_encoder.onnx":"sac_decoder.onnx",core);
@@ -84,7 +101,13 @@ jobs:
                 int n=seed_run(p,op,x.data(),x.size(),y.data(),y.size());
                 printf("DATA run %d %d %d %.3f %.300s\n",op,core,n,elapsed(),n<0?seed_error():"");if(n<0)break;
               }
-              seed_close(p);
+              if(!core)baseline=y;
+              else if(!baseline.empty()){
+                double diff=0,total=0;
+                for(int i=0;i<y.size();i++){double d=y[i]-baseline[i];diff+=d*d;total+=baseline[i]*baseline[i];}
+                printf("DATA relative squared error %d %.9g\\n",op,diff/total);
+              }
+              seed_close(p); }
             }
           }
           CPP
@@ -92,4 +115,17 @@ jobs:
           for f in sac_encoder.onnx sac_decoder.onnx; do curl -fsSL --retry 3 "https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/$f" -o "$f"; done
           echo '06ddc98b9d43b294b27b4ccfc43072257531c36d03f275e7103099cb563cedf5  sac_encoder.onnx' | shasum -a 256 -c -
           echo 'b66fe38f4298fd762b0414d513968d3cc97e55f4b2916db84e669c2e43563b9e  sac_decoder.onnx' | shasum -a 256 -c -
+          python3 -m venv /tmp/staticenv
+          source /tmp/staticenv/bin/activate
+          pip install -q onnx
+          python - <<'PY'
+          import onnx
+          for file,shape,out in [('sac_encoder.onnx',[1,1,38400],[1,1024,120]),('sac_decoder.onnx',[1,1024,120],[1,1,38400])]:
+              m=onnx.load(file)
+              for t,dims in [(m.graph.input[0],shape),(m.graph.output[0],out)]:
+                  for d,v in zip(t.type.tensor_type.shape.dim,dims):d.dim_value=v
+              del m.graph.value_info[:]
+              m=onnx.shape_inference.infer_shapes(m)
+              onnx.save(m,file)
+          PY
           ./probe
