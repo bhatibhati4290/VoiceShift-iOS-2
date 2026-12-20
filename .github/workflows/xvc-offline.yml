@@ -1,10 +1,11 @@
 name: XVC 2 native
-run-name: Offline XVC on macOS 26
+run-name: Offline XVC 2 on macOS 26
 on:
   push:
     branches: ['experiment/xvc-ios-2']
     paths:
       - '.github/workflows/xvc-offline.yml'
+      - 'RVCLab/**'
 permissions:
   contents: write
   actions: read
