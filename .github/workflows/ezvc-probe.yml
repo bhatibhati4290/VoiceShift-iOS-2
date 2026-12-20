@@ -52,6 +52,11 @@ jobs:
           for i,c in enumerate(cells[:6]):
               code=''.join(c['source']).replace('device = "cuda"', 'device = "cpu"')
               exec(compile(code, f'cell{i}', 'exec'))
+          import torchaudio
+          def read_wav(path):
+              samples,rate=sf.read(path,always_2d=True,dtype='float32')
+              return torch.from_numpy(samples.T.copy()),rate
+          torchaudio.load=read_wav
           out=pathlib.Path('probe')
           out.mkdir()
           ref='examples/wavs/14_208_000042_000000.wav'
