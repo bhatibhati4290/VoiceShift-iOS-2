@@ -5,13 +5,13 @@ struct XError: LocalizedError {
     var errorDescription:String? {reason}
 }
 
-final class MeanEngine {
+final class TVTEngine {
     let block:Int
     let handle: UnsafeMutableRawPointer
     static func embed(_ dir:URL,_ x:[Float]) throws -> [Float] {
         var error = [CChar](repeating:0,count:1024)
-        var result = [Float](repeating:0,count:256)
-        guard x.count >= 48000, mean_embed(dir.path,x,Int32(x.count),&result,&error)==0,
+        var result = [Float](repeating:0,count:704)
+        guard x.count == 80000, mean_embed(dir.path,x,Int32(x.count),&result,&error)==0,
               result.allSatisfy({$0.isFinite}), result.contains(where:{abs($0)>0.00001}) else {
             throw XError("Voice encoder · " + String(cString:error))
         }
@@ -19,11 +19,11 @@ final class MeanEngine {
     }
     init(_ dir:URL,_ vector:[Float],_ mode:Int) throws {
         var error = [CChar](repeating:0,count:1024)
-        guard vector.count == 256, let h = mean_create(dir.path,vector,Int32(mode),&error) else {
+        guard vector.count == 704, let h = mean_create(dir.path,vector,Int32(mode),&error) else {
             throw XError("Converter · " + String(cString:error))
         }
         handle=h
-        block=mode==3 ? 1280:2560
+        block=mode==3 ? 1280:7040
     }
     deinit { mean_close(handle) }
     func reset(){mean_reset(handle)}
