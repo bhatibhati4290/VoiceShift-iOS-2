@@ -30,6 +30,46 @@ jobs:
               g=onnx.load(f+'.onnx').graph
               print('DATA',f,collections.Counter(n.op_type for n in g.node))
               attrs=lambda n:{a.name:onnx.helper.get_attribute_value(a) for a in n.attribute}
-              for n in list(g.node)[:65]:print('OP',n.op_type,list(n.input),list(n.output),str(attrs(n))[:150] if n.op_type!='Constant' else onnx.numpy_helper.to_array(attrs(n)['value']))
-              print('DATA conv',set(str(attrs(n)) for n in g.node if n.op_type=='ConvTranspose'))
+              weights={a.name:torch.from_numpy(onnx.numpy_helper.to_array(a).copy()) for a in g.initializer}
+              class Codec(torch.nn.Module):
+                  def forward(self,signal):
+                      env=dict(weights)
+                      env[g.input[0].name]=signal
+                      for n in g.node:
+                          op=n.op_type
+                          if op in ('Shape','Constant','Gather','Unsqueeze','Concat'):continue
+                          x=env[n.input[0]]
+                          if op in ('Reshape','Identity'):y=x
+                          elif op=='Reciprocal':y=torch.reciprocal(x)
+                          elif op=='Mul':y=x*env[n.input[1]]
+                          elif op=='Add':y=x+env[n.input[1]]
+                          elif op=='Pow':y=x*x
+                          elif op=='Sin':y=torch.sin(x)
+                          elif op=='Tanh':y=torch.tanh(x)
+                          elif op in ('Conv','ConvTranspose'):
+                              a=attrs(n)
+                              assert a['pads'][0]==a['pads'][1]
+                              fn=F.conv1d if op=='Conv' else F.conv_transpose1d
+                              y=fn(x,env[n.input[1]],env[n.input[2]],stride=a['strides'][0],padding=a['pads'][0],groups=a['group'],dilation=a['dilations'][0])
+                          else:raise ValueError(op)
+                          env[n.output[0]]=y
+                      return env[g.output[0].name]
+              torch.manual_seed(4)
+              codec=Codec().eval()
+              sample=torch.randn(1,1,38400)*.12 if f=='sac_encoder' else latent
+              traced=torch.jit.trace(codec,sample,check_trace=False)
+              y=traced(sample)
+              if f=='sac_encoder':latent=y
+              ref=ort.InferenceSession(f+'.onnx',providers=['CPUExecutionProvider']).run(None,{g.input[0].name:sample.numpy()})[0]
+              sim=np.dot(ref.flatten(),y.numpy().flatten())/np.linalg.norm(ref)/np.linalg.norm(y.numpy())
+              print('DATA reference cosine',f,sim)
+              assert sim>.999
+              m=ct.convert(traced,inputs=[ct.TensorType(name='signal',shape=sample.shape,dtype=np.float32)],outputs=[ct.TensorType(name='decoded',dtype=np.float32)],convert_to='mlprogram',compute_precision=ct.precision.FLOAT16,minimum_deployment_target=ct.target.iOS17,skip_model_load=True)
+              m.save(f+'.mlpackage')
           PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: XVC5Core
+          path: '*.mlpackage'
+          retention-days: 7
+          if-no-files-found: error
