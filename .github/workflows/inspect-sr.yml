@@ -1,0 +1,28 @@
+name: Check XVC and FlashSR tensors
+on:
+  push:
+    branches: [experiment/inspect-sr]
+permissions:
+  contents: read
+jobs:
+  shapes:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install -q onnx
+          python -u - <<'PY'
+          import json,subprocess,onnx
+          def get(url):
+              return json.loads(subprocess.check_output(['curl','-fsSL','--retry','3',url]))
+          for repo,rev in [('YatharthS/FlashSR','main'),('JohnBlvck/FluffyVoices','5a88e1c317324f2cf34bfc047e17ef06350eef80')]:
+              info=get('https://huggingface.co/api/models/'+repo+'/revision/'+rev+'?blobs=true')
+              print('REV',info['sha'])
+              for item in info['siblings']:
+                  f=item['rfilename']
+                  if not f.endswith('.onnx'): continue
+                  print('MODEL',f,item.get('lfs'),item.get('size'))
+                  if repo.startswith('John') and f not in ['semantic_tokenizer.onnx','converter.onnx']:continue
+                  subprocess.run(['curl','-fsSL','--retry','3','https://huggingface.co/'+repo+'/resolve/'+info['sha']+'/'+f,'-o','test.onnx'],check=True)
+                  g=onnx.load('test.onnx').graph
+                  for t in list(g.input)+list(g.output):print('IO',t.name,onnx.helper.printable_type(t.type))
+          PY
