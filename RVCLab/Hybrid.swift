@@ -74,7 +74,7 @@ struct Hybrid {
             let onset=VoiceGain.level(prevX)>max(0.006,old*2.2)
             let need:Float = onset || (a>0.005 && b<a*0.19) ? 1 : min(1,max(0,(high-0.12)*3))
             protection=max(need,protection*0.48)
-            let ratio=max(0.35,min(3,b/max(a,0.001)))
+            let ratio=max(0.35,min(3,max(b,0.001)/max(a,0.001)))
             let floorP=max(0.00001,total*0.00008)
             let floorQ=max(0.00001,q.reduce(0,+)*0.00008)
             var z=gen

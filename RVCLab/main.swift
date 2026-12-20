@@ -1,4 +1,5 @@
 import Foundation
+setbuf(stdout,nil)
 func read(_ path:String)throws->[Float]{
     let d=try Data(contentsOf:URL(fileURLWithPath:path))
     return d.withUnsafeBytes{Array($0.bindMemory(to:Float.self))}

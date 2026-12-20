@@ -323,7 +323,7 @@ private final class LiveInput {
                 var sent=0
                 var last=clock.systemUptime
                 var mic=[Float](),converted=[Float]()
-                var gain=VoiceGain(), steady=SteadyInput(), detail=Hybrid(), pending=[[Float]]()
+                var steady=SteadyInput(), detail=Hybrid(), pending=[[Float]]()
                 var began=false
                 do {
                     while generation==id {
@@ -336,7 +336,7 @@ private final class LiveInput {
                         }
                         if skip>0 {
                             dropped+=skip;output.stop();began=false;sent=0;origin=0
-                            mic=[];converted=[];gain=VoiceGain();steady=SteadyInput();detail=Hybrid();pending=[]
+                            mic=[];converted=[];steady=SteadyInput();detail=Hybrid();pending=[]
                         }
                         if origin==0 {origin=stamp}
                         if clips.isEmpty {mic+=pcm}
