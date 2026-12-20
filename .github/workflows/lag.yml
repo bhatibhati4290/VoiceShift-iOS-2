@@ -1,0 +1,27 @@
+name: FlashSR delay
+on:
+  push:
+    branches: [experiment/flash-lag]
+permissions:
+  contents: read
+jobs:
+  timing:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -fsSL --retry 3 https://huggingface.co/YatharthS/FlashSR/resolve/3e19cc92e655c2e0661e6268efdade60f42fd0b8/onnx/model.onnx -o model.onnx
+          python -m pip install -q onnxruntime numpy
+          python -u - <<'PY'
+          import numpy as np,onnxruntime as rt
+          model=rt.InferenceSession('model.onnx')
+          for n in [19200,32000,80000]:
+              for kind in range(3):
+                  x=np.zeros(n,np.float32)
+                  if kind==0:x[n//2]=.8
+                  if kind==1:x[2000:6000]=np.random.randn(4000)*.1
+                  if kind==2:x[2000:6000]=np.sin(np.arange(4000)*.1)*.3
+                  y=model.run(None,{'audio_values':x[None]})[0].flatten()
+                  r=np.fft.irfft(np.fft.rfft(y)*np.fft.rfft(np.repeat(x,3)).conj())
+                  lag=np.argmax(np.abs(r))
+                  print('IO',n,kind,len(y),np.argmax(abs(y)),lag if lag<len(y)//2 else lag-len(y),np.max(abs(r))/np.linalg.norm(x)/np.linalg.norm(y)/np.sqrt(3))
+          PY
