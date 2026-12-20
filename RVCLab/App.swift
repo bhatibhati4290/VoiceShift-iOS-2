@@ -86,6 +86,60 @@ private final class Clip {
 private enum ProbeError: Error { case capture, invalidAudio }
 
 
+
+// The tap owns one continuous sample-rate converter. Only 4 s of mono PCM can wait.
+private final class LiveInput {
+    let converter: AVAudioConverter
+    let format: AVAudioFormat
+    private let lock = NSLock()
+    private var samples = [Float]()
+    private var lost = 0
+    private var failed = false
+    private var end = 0.0
+    init(_ source:AVAudioFormat, _ destination:AVAudioFormat) throws {
+        guard let c = AVAudioConverter(from:source,to:destination) else { throw XError("Unsupported microphone") }
+        converter = c
+        format = destination
+    }
+    func tap() -> AVAudioNodeTapBlock {
+        { [self] buffer, time in
+            let duration = Double(buffer.frameLength)/buffer.format.sampleRate
+            let stamp = time.isHostTimeValid ? AVAudioTime.seconds(forHostTime:time.hostTime)+duration : ProcessInfo.processInfo.systemUptime
+            guard let out = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(duration*16000)+256) else { return }
+            var sent = false
+            var err:NSError?
+            let state = converter.convert(to:out,error:&err) { _, status in
+                if sent { status.pointee = .noDataNow; return nil }
+                sent = true
+                status.pointee = .haveData
+                return buffer
+            }
+            lock.lock()
+            defer { lock.unlock() }
+            guard state != .error, let ptr = out.floatChannelData else { failed = true; return }
+            samples.append(contentsOf:UnsafeBufferPointer(start:ptr[0],count:Int(out.frameLength)))
+            end = stamp
+            if samples.count > 64000 {
+                lost += samples.count-64000
+                samples.removeFirst(samples.count-64000)
+            }
+        }
+    }
+    func next(_ count:Int, step:Int) throws -> ([Float],Double,Int)? {
+        lock.lock()
+        defer { lock.unlock() }
+        if failed { throw XError("Microphone resampling failed") }
+        guard samples.count >= count else { return nil }
+        let skip = (samples.count-count)/step*step
+        let start = end-Double(samples.count-skip)/16000
+        let result = Array(samples[skip..<skip+count])
+        samples.removeFirst(skip+count)
+        let drops = (lost+step-1)/step + skip/step
+        lost = 0
+        return (result,start,drops)
+    }
+}
+
 @MainActor private final class Lab: ObservableObject {
     @Published var busy = false
     @Published var status = "Record or import a short phrase"
@@ -126,7 +180,158 @@ private enum ProbeError: Error { case capture, invalidAudio }
     }
 
 
+
+    @Published var interval = 1200
+    @Published var live = false
+    @Published var armed = false
+    @Published var stats = ""
+    @Published var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    var headphones:Bool {
+        let ports = session.currentRoute.outputs
+        return !ports.isEmpty && ports.allSatisfy { [.headphones,.bluetoothA2DP,.bluetoothHFP,.bluetoothLE].contains($0.portType) }
+    }
+    func stopLive(_ reason:String = "Monitor stopped") {
+        guard live else { return }
+        generation = UUID()
+        task?.cancel()
+        if worker != nil { model = nil }
+        worker?.cancel()
+        worker = nil
+        closeAudio()
+        live = false
+        armed = false
+        busy = false
+        status = reason
+    }
+    func prepareLive() {
+        guard !busy, let reference else { return }
+        let selected = multi ? reference : Array(reference.prefix(80000))
+        let mix = blend && multi
+        let id = UUID()
+        generation = id
+        busy = true
+        live = true
+        result = ""
+        stats = ""
+        status = "Preparing voice and warming models…"
+        task = Task {
+            do {
+                guard await AVAudioApplication.requestRecordPermission() else { throw XError("Allow microphone access in Settings") }
+                guard generation == id else { return }
+                let runner = try model ?? RVCEngine(Bundle.main.bundleURL)
+                model = runner
+                let start = ProcessInfo.processInfo.systemUptime
+                let job = Task.detached(priority:.userInitiated) {
+                    try runner.prepareVoice(selected,false,mix,true,true,{_ in})
+                    return try runner.liveWindow(Array(selected.prefix(38400)))
+                }
+                worker = job
+                _ = try await job.value
+                guard generation == id else { return }
+                worker = nil
+                stats = runner.liveBackend + String(format:" · prepared in %.1f s",ProcessInfo.processInfo.systemUptime-start)
+                status = "Ready · connect headphones and start"
+                armed = true
+            } catch { if generation == id { stopLive(error.localizedDescription) } }
+        }
+    }
+    func startLive() {
+        guard armed, let runner = model else { return }
+        armed = false
+        let id = generation
+        do {
+            try session.setCategory(.playAndRecord,mode:.measurement,options:[.allowBluetoothA2DP,.allowBluetooth])
+            try session.setActive(true)
+            guard headphones else { throw XError("Connect headphones first, then prepare again") }
+            let node = engine.inputNode
+            let sourceFormat = node.outputFormat(forBus:0)
+            guard sourceFormat.sampleRate > 0, sourceFormat.channelCount > 0,
+                  let format = AVAudioFormat(standardFormatWithSampleRate:16000,channels:1) else { throw XError("Microphone unavailable") }
+            let input = try LiveInput(sourceFormat,format)
+            let output = AVAudioPlayerNode()
+            engine.attach(output)
+            engine.connect(output,to:engine.mainMixerNode,format:format)
+            player = output
+            node.installTap(onBus:0,bufferSize:1024,format:sourceFormat,block:input.tap())
+            tapped = true
+            try engine.start()
+            status = "Listening · speak now"
+            let step = interval*16
+            let budget = Double(step)/16000
+            let left = 34560-step
+            let clock = ProcessInfo.processInfo
+            task = Task {
+                var window = [Float](repeating:0,count:38400)
+                var tail = [Float]()
+                var first = true
+                var total = 0, late = 0, dropped = 0, gaps = 0
+                var until = 0.0
+                var last = clock.systemUptime
+                do {
+                    while id == generation {
+                        try Task.checkCancellation()
+                        guard headphones, engine.isRunning else { throw XError("Audio route changed · monitor stopped") }
+                        let count = first ? step+3840 : step
+                        guard let (pcm,stamp,skip) = try input.next(count,step:step) else {
+                            if clock.systemUptime-last > 5 { throw XError("No microphone data") }
+                            try await Task.sleep(nanoseconds:10_000_000)
+                            continue
+                        }
+                        if skip > 0 {
+                            dropped += skip
+                            window = [Float](repeating:0,count:38400)
+                            tail = []
+                        }
+                        window.removeFirst(count)
+                        window += pcm
+                        let frame = window
+                        let begin = clock.systemUptime
+                        let job = Task.detached(priority:.userInitiated) { try runner.liveWindow(frame) }
+                        worker = job
+                        let wave = try await job.value
+                        guard generation == id else { return }
+                        worker = nil
+                        guard headphones, engine.isRunning,
+                              let buf = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(step)),
+                              let data = buf.floatChannelData?[0] else { throw XError("Check headphones and retry") }
+                        buf.frameLength = AVAudioFrameCount(step)
+                        // Keep 20 ms for the next overlap without adding a gap.
+                        let base = left-320
+                        for j in 0..<step {
+                            var value = wave[base+j]
+                            if j < 320 {
+                                let t = Float(j)/320
+                                value = t*value + (1-t)*(tail.isEmpty ? 0 : tail[j])
+                            }
+                            data[j] = max(-0.9,min(0.9,value))
+                        }
+                        tail = Array(wave[34240..<34560])
+                        let now = clock.systemUptime
+                        last = now
+                        let cost = now-begin
+                        total += 1
+                        if cost > budget { late += 1 }
+                        if !first && now > until+0.02 { gaps += 1 }
+                        let playAt = max(now,until)
+                        let delay = playAt-stamp+(first ? 0 : 0.24)+0.02+session.outputLatency
+                        output.scheduleBuffer(buf,completionHandler:nil)
+                        if first { output.play() }
+                        until = playAt+budget
+                        first = false
+                        status = "Live · " + runner.liveBackend
+                        stats = String(format:"Estimated delay %.2f s · compute %.2f / %.2f s\n%d chunks · %d late · %d dropped · %d estimated gaps",delay,cost,budget,total,late,dropped,gaps)
+                    }
+                } catch { if id == generation { stopLive(error.localizedDescription) } }
+            }
+        } catch { stopLive(error.localizedDescription) }
+    }
+
     func clear() {
+        live = false
+        armed = false
+        stats = ""
+        worker?.cancel()
+        worker = nil
         generation = UUID()
         task?.cancel()
         worker?.cancel()
@@ -353,7 +558,7 @@ struct ContentView: View {
                         Text("Original is the raw conversion. HD adjusts treble using your reference. Switch after playback without converting again.").font(.caption)
                         Button("Play " + lab.finish.rawValue, systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("X-VC 5 · Offline · Compare audio") }
+                } header: { Text("X-VC 6 · Voice monitor and offline preview") }
                 Section("1   Target voice") {
 
                     Button("Import reference", systemImage: "folder") { target = true; picking = true }
@@ -367,6 +572,23 @@ struct ContentView: View {
                     }
                     Text("Choose a 10–30 second WAV or M4A of a single speaker who gave permission. The app skips sections with clipping or too little speech.").font(.footnote)
                 }.disabled(lab.busy)
+                Section("Live monitor · headphones required") {
+                    if lab.lowPower { Text("Low Power Mode can cause gaps. Turn it off for live tests.").foregroundStyle(.orange) }
+                    Picker("Output interval",selection:$lab.interval) {
+                        Text("1.60 s").tag(1600)
+                        Text("1.20 s").tag(1200)
+                        Text("1.04 s").tag(1040)
+                    }.pickerStyle(.segmented).disabled(lab.busy)
+                    if lab.live {
+                        if lab.armed { Button("Start microphone",systemImage:"mic.fill") { lab.startLive() } }
+                        Button("Stop monitor",role:.destructive) { lab.stopLive() }
+                    } else {
+                        Button("Prepare live voice",systemImage:"headphones") { lab.prepareLive() }
+                            .disabled(lab.busy || lab.reference == nil)
+                    }
+                    if !lab.stats.isEmpty { Text(lab.stats).font(.caption.monospacedDigit()) }
+                    Text("Start at low volume. Uses Fast and Core ML with smooth joins and raw conversion. Shorter intervals reuse the 2.4 s window. If you hear gaps, use 1.60 s. Delay includes estimated playback queue and output latency.").font(.caption)
+                }
                 Section("2   Your phrase") {
                     Picker("Next take", selection: $lab.duration) {
                         Text("5 seconds").tag(5)
@@ -397,13 +619,19 @@ struct ContentView: View {
                 } footer: {
                     Text("All models included. No uploads or saved profiles. Leaving the app clears audio and cached speech features. X-VC · Original X-VC converter and codec weights in FluffyVoices graphs. An active model operation can take a moment to stop.")
                 }
-            }.navigationTitle("VoiceShift X-VC 5")
+            }.navigationTitle("VoiceShift X-VC 6")
         }
         .fullScreenCover(isPresented: $picking) {
             ReferencePicker { url in
                 picking = false
                 if let url { lab.load(url, target: target) }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lab.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in
+            if lab.live && !lab.armed && !lab.headphones && lab.status.hasPrefix("Live") { lab.stopLive("Headphones disconnected") }
         }
         .onChange(of: phase) { _, next in if next == .background { lab.clear() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in lab.clear() }

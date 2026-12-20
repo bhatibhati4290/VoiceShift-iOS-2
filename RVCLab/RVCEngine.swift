@@ -213,9 +213,7 @@ final class RVCEngine {
         let gain=0.85/max(0.001,y.reduce(Float.zero){max($0,abs($1))})
         return y.map{$0*gain}
     }
-    func convert(source:[Float],reference:[Float],full:Bool=true,prepared:Bool=false,longer:Bool=false,blend:Bool=false,core:Bool=false,fast:Bool=false,stress:Bool=false,progress:(String)->Void)throws->[Float]{
-        guard [80000,240000].contains(source.count),reference.count>=80000 else {throw XError("Invalid clip length")}
-        if stress && !fast { throw XError("Enable Fast for the throughput test") }
+    func prepareVoice(_ reference:[Float],_ prepared:Bool,_ blend:Bool,_ core:Bool,_ fast:Bool,_ progress:(String)->Void)throws {
         if fast != accelerated || core != coreRequested || !fast { releaseModels() }
         accelerated = fast
         retain = fast
@@ -225,8 +223,6 @@ final class RVCEngine {
         timings = []
         lastWave = []
         lastEnhanced = []
-        let clock=ProcessInfo.processInfo
-        let t=clock.systemUptime
         let voice=Array(reference.prefix(128000))
         let ref=prepared ? voice : clean(voice)
         referenceHit = cachedRef == ref && cachedBlend == blend
@@ -251,6 +247,29 @@ final class RVCEngine {
         cachedCond = cond
         cachedEmb = emb
         }
+    }
+
+    var liveBackend:String { fallback.isEmpty ? "Core ML codec" : "CPU fallback" }
+    func liveWindow(_ input:[Float]) throws -> [Float] {
+        guard input.count == 38400, !cachedEmb.isEmpty else { throw XError("Prepare a voice first") }
+        timings.removeAll(keepingCapacity:true)
+        let peak = input.reduce(Float.zero){max($0,abs($1))}
+        let x = clean(input).map { $0 * min(1,peak*18) }
+        let ids = try batch(1,[spec(2,x)],30,{_ in})[0]
+        let z = try batch(2,[x],122880,{_ in})[0]
+        let value = try batch(3,[ids+z+cachedCond+cachedEmb],122880,{_ in})
+        let wave = try batch(4,value,38400,{_ in})[0]
+        guard wave.count == 38400, wave.allSatisfy({$0.isFinite}) else { throw XError("Invalid live output") }
+        return wave
+    }
+
+    func convert(source:[Float],reference:[Float],full:Bool=true,prepared:Bool=false,longer:Bool=false,blend:Bool=false,core:Bool=false,fast:Bool=false,stress:Bool=false,progress:(String)->Void)throws->[Float]{
+        guard [80000,240000].contains(source.count),reference.count>=80000 else {throw XError("Invalid clip length")}
+        if stress && !fast { throw XError("Enable Fast for the throughput test") }
+        let clock=ProcessInfo.processInfo
+        let t=clock.systemUptime
+        try prepareVoice(reference,prepared,blend,core,fast,progress)
+        let cond = cachedCond, emb = cachedEmb
         let step = longer ? 30720 : 25600
         let left = 34560-step
         let pad=[Float](repeating:0,count:left)+(prepared ? source : clean(source))+[Float](repeating:0,count:38400)
