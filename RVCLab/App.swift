@@ -144,7 +144,8 @@ private final class LiveInput {
     @Published var busy = false
     @Published var status = "Choose your target voice"
     @Published var duration = 5
-    let variants=["Raw","Auto"]
+    let variants=["Test 2","Steady","Detail"]
+    @Published var shorter=false
     @Published var choice=0
     @Published var level:Double = -100
     @Published var gainDB:Double = 0
@@ -214,7 +215,7 @@ private final class LiveInput {
         status = reason
     }
 
-    func prepare(_ monitor:Bool, replay:Bool=false) {
+    func prepare(_ monitor:Bool, replay:Bool=false, windows:Bool=false) {
         guard !busy, let ref=reference, monitor || (replay ? clips.count==2 : source != nil) else {return}
         let id=UUID()
         generation=id
@@ -222,7 +223,7 @@ private final class LiveInput {
         live=monitor
         status="Encoding voice and opening models…"
         let saved = replay ? clips : []
-        let previous=labels
+        let previous=labels, allRefs=originalRef
         let cached=vector, phrase=replay ? saved.first : source, mode=variant
         if !replay {stats=""; ioInfo=""; clips=[]; labels=[]}
         level = -100; gainDB=0
@@ -246,11 +247,24 @@ private final class LiveInput {
                     }
                     guard let phrase else {throw XError("Choose a phrase")}
                     var clips=[phrase]
-                    let runner=try TVTEngine(dir,voice,0)
-                    clips.append(try runner.convert(phrase))
-                    let adjusted=VoiceGain.adjusted(phrase)
-                    clips.append(try runner.convert(adjusted))
-                    clips.append(adjusted)
+                    let steady=SteadyInput.full(phrase)
+                    if windows {
+                        for n in 0..<3 {
+                            try Task.checkCancellation()
+                            let segment=try VoiceProfile.referenceBlocks(allRefs,choice:n)
+                            let v=try TVTEngine.embed(dir,segment)
+                            let stream=try TVTEngine(dir,v,0)
+                            clips.append(try stream.convert(steady))
+                        }
+                    } else {
+                        let runner=try TVTEngine(dir,voice,0)
+                        clips.append(try runner.convert(VoiceGain.adjusted(phrase)))
+                        let enhanced=try runner.convert(steady)
+                        clips.append(enhanced)
+                        var high=Consonants()
+                        clips.append(high.add(steady,to:enhanced))
+                        clips.append(steady)
+                    }
                     return (voice,nil,clips)
                 }
                 let answer=try await withTaskCancellationHandler(operation:{try await job.value},onCancel:{job.cancel()})
@@ -261,7 +275,7 @@ private final class LiveInput {
                     armed=true
                     status="Ready · connect headphones"
                 } else {
-                    let names=["Offline raw","Offline auto","Adjusted input"]
+                    let names=windows ? ["Best · Steady","First · Steady","Last · Steady"] : ["Test 2 Auto","Steady","Detail · source treble","Adjusted input"]
                     labels=(replay ? previous : ["Source"])+names
                     clips=(replay ? saved : [answer.2[0]])+Array(answer.2.dropFirst())
                     status="Same phrase · comparison ready"
@@ -300,17 +314,17 @@ private final class LiveInput {
             try engine.start()
             status = "Listening · speak now"
             let clock=ProcessInfo.processInfo
-            let label=variants[variant], autoGain=variant==1
+            let label=variants[variant], selected=variant
             let block=runner.block
             let budget=Double(block)/16000
-            let reserve=0.10
+            let reserve=shorter ? 0.045 : 0.10
             task=Task {
                 var frames=0,late=0,gaps=0,dropped=0
                 var total=0.0,worst=0.0,until=0.0,origin=0.0
                 var sent=0
                 var last=clock.systemUptime
                 var mic=[Float](),converted=[Float]()
-                var gain=VoiceGain()
+                var gain=VoiceGain(), steady=SteadyInput(), detail=Consonants(), pending=[[Float]]()
                 var began=false
                 do {
                     while generation==id {
@@ -323,23 +337,29 @@ private final class LiveInput {
                         }
                         if skip>0 {
                             dropped+=skip;output.stop();began=false;sent=0;origin=0
-                            mic=[];converted=[];gain=VoiceGain()
+                            mic=[];converted=[];gain=VoiceGain();steady=SteadyInput();detail=Consonants();pending=[]
                         }
                         if origin==0 {origin=stamp}
                         if clips.isEmpty {mic+=pcm}
-                        let samples=autoGain ? gain.process(pcm) : pcm
+                        let samples=selected==0 ? gain.process(pcm) : steady.apply(pcm)
+                        if selected==2 {pending.append(samples)}
                         level=VoiceGain.db(VoiceGain.level(pcm))
-                        gainDB=VoiceGain.db(gain.gain)
+                        gainDB=VoiceGain.db(selected==0 ? gain.gain : steady.gain)
                         let start=clock.systemUptime
                         let job=Task.detached(priority:.userInitiated) {
                             if skip>0 {runner.reset()}
                             return try runner.step(samples)
                         }
-                        let wave=try await withTaskCancellationHandler(operation:{try await job.value},onCancel:{job.cancel()})
+                        var wave=try await withTaskCancellationHandler(operation:{try await job.value},onCancel:{job.cancel()})
                         guard generation==id else {return}
                         last=clock.systemUptime
                         let cost=last-start
                         if wave.isEmpty {continue}
+                        if selected==2 {
+                            guard let aligned=pending.first, aligned.count==wave.count else {throw XError("Alignment error")}
+                            wave=detail.add(aligned,to:wave)
+                            pending.removeFirst()
+                        }
                         frames+=1;total+=cost;worst=max(worst,cost)
                         if cost>budget {late+=1}
                         guard headphones,engine.isRunning,
@@ -540,12 +560,13 @@ struct ContentView: View {
     @State private var filename = ""
     private var comparisons:some View {
         Section("Listen and export") {
+            if let input=lab.clips.first {Text(SteadyInput.summary(input)).font(.caption.monospacedDigit())}
             ForEach(lab.clips.indices,id: \.self) { i in
                 HStack {
                     Button(lab.labels[i],systemImage:"play.fill") { lab.listen(lab.clips[i],lab.labels[i]) }
                     Spacer()
                     Button("WAV") {
-                        filename = "TVTSyn-T2-" + lab.labels[i]
+                        filename = "TVTSyn-T3-" + lab.labels[i]
                         exportDoc = MonitorWAV(lab.clips[i])
                         exporting = true
                     }
@@ -555,7 +576,7 @@ struct ContentView: View {
             if lab.labels.first=="Microphone" && lab.clips.count==2 {
                 Button("Compare same mic clip offline"){lab.prepare(false,replay:true)}
             }
-            Text("Raw and Auto describe the input to TVTSyn. Output dips are estimates, not word recognition.").font(.caption)
+            Text("Detail includes original high frequencies and may reveal your natural voice. Dips are estimates.").font(.caption)
         }.disabled(lab.busy)
     }
     @Environment(\.scenePhase) private var phase
@@ -603,16 +624,22 @@ struct ContentView: View {
                     Button("Record 5 seconds",systemImage:"mic"){lab.record()}
                     Button("Import phrase · 5 seconds",systemImage:"folder"){target=false;picking=true}
                     if lab.source != nil {Text(lab.diagnostics).font(.caption)}
-                    Button("Compare raw and auto"){lab.prepare(false)}.disabled(lab.source == nil || lab.reference == nil)
+                    Text("Steady filters rumble and smooths gain. Detail adds some original high frequencies and may reveal your voice.").font(.caption)
+                    Button("Compare three reference windows"){lab.prepare(false,windows:true)}.disabled(lab.source == nil || lab.reference == nil)
+                    Button("Compare Test 2, Steady and Detail"){lab.prepare(false)}.disabled(lab.source == nil || lab.reference == nil)
                 }.disabled(lab.busy)
                 if !lab.live && !lab.clips.isEmpty {comparisons}
                 Section("3   Live · headphones required") {
                     if lab.lowPower {Text("Turn off Low Power Mode for consistent timing.").foregroundStyle(.orange)}
                     Text("Experimental · 100 ms blocks. Test the recorded phrase first.").font(.caption)
                     Picker("Live input",selection:$lab.variant) {
-                        Text("Raw").tag(0)
-                        Text("Auto gain").tag(1)
+                        Text("Test 2").tag(0)
+                        Text("Steady").tag(1)
+                        Text("Detail").tag(2)
                     }.pickerStyle(.segmented)
+                    if lab.variant==2 {Text("Detail blends in original speech treble.").font(.caption)}
+                    Toggle("Shorter playback buffer",isOn:$lab.shorter)
+                    Text("45 ms instead of 100 ms. Turn off if you hear gaps.").font(.caption)
                     Toggle("Prefer iPhone microphone",isOn:$lab.phoneMic)
                     Button("Prepare live voice",systemImage:"headphones"){lab.prepare(true)}.disabled(lab.reference == nil)
                     Text("Start at low volume. Speak after starting the microphone. Stop to compare the first five seconds. Delay is an estimate including queued audio.").font(.footnote)
@@ -622,7 +649,7 @@ struct ContentView: View {
                 } footer: {
                     Text("On device · 16 kHz. Backgrounding clears recordings. TVTSyn by Quamer et al. · CC BY-NC 4.0 · SpeechBrain. For noncommercial tests with permission.")
                 }
-            }.navigationTitle("TVTSyn Test 2")
+            }.navigationTitle("TVTSyn Test 3")
         }
         .fileExporter(isPresented:$exporting,document:exportDoc,contentType:.wav,defaultFilename:filename) { outcome in
             exportDoc = nil
