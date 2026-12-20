@@ -1,0 +1,43 @@
+name: TVTSyn Apple CPU probe
+on:
+  push:
+    branches: [ezvc-offline-probe]
+    paths: ['.github/workflows/tvt.yml']
+permissions: {}
+jobs:
+  bench:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: |
+          git clone https://github.com/PSI-TAMU/TVTSyn.git tvt
+          cd tvt
+          git checkout 9aa67c0272620caaf43170fe98ec48438e1624e0
+          pip install -e '.[onnx,speaker]' 'huggingface-hub<1'
+          python -u - <<'PY'
+          from tvtsyn_inference import TVTSyn
+          import time,platform,soundfile as sf,numpy as np,pathlib,resource
+          print(platform.machine())
+          model=TVTSyn.from_pretrained("warisqr007/TVTSyn",backend="onnx")
+          t=time.perf_counter()
+          speaker=model.encode_speaker("samples/target.wav")
+          print("Reference seconds",time.perf_counter()-t)
+          src="samples/source.wav"
+          out="outputs/onnx.wav"
+          pathlib.Path("outputs").mkdir(exist_ok=True)
+          for i in range(3):
+              t=time.perf_counter()
+              model.convert_file(src,speaker,output=out)
+              elapsed=time.perf_counter()-t
+              y,sr=sf.read(out)
+              assert np.isfinite(y).all() and abs(y).max()>0.001
+              print("BENCH",sf.info(src).duration,len(y)/sr,elapsed,elapsed/sf.info(src).duration,resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tvtsyn-public
+          path: tvt/outputs/onnx.wav
+          retention-days: 3
