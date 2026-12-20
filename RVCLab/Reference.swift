@@ -86,7 +86,7 @@ enum VoiceProfile {
         // Prefer contiguous speech. Reject clipping before normalization.
         var best = first
         var high = -Float.infinity
-        for n in [128000, size] {
+        for n in [size] {
             guard samples.count >= n else { continue }
             for start in stride(from:0, through:samples.count-n, by:4000) {
                 let x = Array(samples[start..<(start+n)])
