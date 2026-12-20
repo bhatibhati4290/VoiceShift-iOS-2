@@ -24,7 +24,7 @@ jobs:
           python -m pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -e . 'espnet @ git+https://github.com/wanchichen/espnet.git@ssl' ipython
           python -m pip uninstall -y torchvision
-          python -m pip install 'transformers==4.48.3' 'numpy<2' 'huggingface-hub<1'
+          python -m pip install 'transformers==4.48.3' 'numpy<2' 'huggingface-hub==0.30.2' 'datasets==3.5.0' 'accelerate==1.5.2' 'cached_path==1.7.1'
           df -h .
       - name: Run official 12-step example using public audio only
         working-directory: ez/src/f5_tts/infer
