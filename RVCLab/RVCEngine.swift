@@ -58,7 +58,7 @@ final class RVCEngine {
         let gain=0.85/max(0.001,y.reduce(Float.zero){max($0,abs($1))})
         return y.map{$0*gain}
     }
-    func convert(source:[Float],reference:[Float],full:Bool=true,prepared:Bool=false,progress:(String)->Void)throws->[Float]{
+    func convert(source:[Float],reference:[Float],full:Bool=true,prepared:Bool=false,longer:Bool=false,progress:(String)->Void)throws->[Float]{
         guard [80000,240000].contains(source.count),reference.count>=80000 else {throw XError("Invalid clip length")}
         let clock=ProcessInfo.processInfo
         let t=clock.systemUptime
@@ -66,8 +66,9 @@ final class RVCEngine {
         let ref=prepared ? voice : clean(voice)
         let cond=spec(1,ref)
         let emb=try batch(0,[spec(0,ref)],192,progress)[0]
-        let step=10240
-        let pad=[Float](repeating:0,count:6400)+(prepared ? source : clean(source))+[Float](repeating:0,count:19200)
+        let step = longer ? 12800 : 10240
+        let left = 16640-step
+        let pad=[Float](repeating:0,count:left)+(prepared ? source : clean(source))+[Float](repeating:0,count:19200)
         let windows=stride(from:0,to:source.count,by:step).map { Array(pad[$0..<$0+19200]) }
         let t1=clock.systemUptime
         let ids=try batch(1,windows.map{spec(2,$0)},15,progress)
@@ -83,10 +84,10 @@ final class RVCEngine {
                 let pos=y.count-320
                 for j in 0..<320 {
                     let weight=Float(j)/320
-                    y[pos+j]=y[pos+j]*(1-weight)+w[6080+j]*weight
+                    y[pos+j]=y[pos+j]*(1-weight)+w[left-320+j]*weight
                 }
             }
-            y.append(contentsOf:w[6400..<16640])
+            y.append(contentsOf:w[left..<16640])
         }
         y.removeLast(y.count-source.count)
         let peak=y.reduce(Float.zero){max($0,abs($1))}

@@ -1,12 +1,12 @@
-name: XVC 1 native
+name: XVC 2 native
 run-name: Offline XVC on macOS 26
 on:
   push:
-    branches: ['experiment/xvc-ios-1']
+    branches: ['experiment/xvc-ios-2']
     paths:
       - '.github/workflows/xvc-offline.yml'
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   compile:
@@ -37,7 +37,7 @@ jobs:
           cd RVCLab
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.xvc1offline CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.xvc2offline CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -108,21 +108,28 @@ jobs:
           cp Models/*.raw "$app/"
           /usr/bin/time -l ./RVCCheck "$PWD/$app"
           rm "$app"/*.raw
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.xvc1offline
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.xvc2offline
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -q -6 -r VoiceShift-XVC-1-Offline-unsigned.ipa Payload
-          unzip -tq VoiceShift-XVC-1-Offline-unsigned.ipa
-          file=VoiceShift-XVC-1-Offline-unsigned.ipa
+          zip -q -6 -r VoiceShift-XVC-2-Offline-unsigned.ipa Payload
+          unzip -tq VoiceShift-XVC-2-Offline-unsigned.ipa
+          file=VoiceShift-XVC-2-Offline-unsigned.ipa
           echo "SIZE $(stat -f %z "$file")"
           test "$(stat -f %z "$file")" -lt 2147483648
           shasum -a 256 "$file"
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-XVC-1-Offline-unsigned
-          path: VoiceShift-XVC-1-Offline-unsigned.ipa
+          name: VoiceShift-XVC-2-Offline-unsigned
+          path: VoiceShift-XVC-2-Offline-unsigned.ipa
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
+
+      - name: Publish verified unsigned iPhone build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file=VoiceShift-XVC-2-Offline-unsigned.ipa
+          gh release create "xvc2-$GITHUB_RUN_ID" "$file" --target "$GITHUB_SHA" --prerelease --title "X-VC 2 Offline" --notes "Unsigned iPhone test. Includes all models. SHA256 $(shasum -a 256 "$file")"

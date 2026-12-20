@@ -90,6 +90,9 @@ private enum ProbeError: Error { case capture, invalidAudio }
     @Published var busy = false
     @Published var status = "Record or import a short phrase"
     @Published var duration = 5
+    @Published var finish = Finish.natural
+    @Published var longer = false
+    private var conditioning = [Float]()
     @Published var reference: [Float]?
     @Published var referenceName = ""
     private var model: RVCEngine?
@@ -123,7 +126,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         task?.cancel()
         worker?.cancel()
         closeAudio()
-        reference = nil; referenceName = ""
+        conditioning = []; reference = nil; referenceName = ""
         source = nil
         model = nil
         audio = nil
@@ -215,7 +218,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     func convert() {
         guard !busy, let source, let reference else { return }
         let dir = Bundle.main.bundleURL
-        let id = generation, boosted = lift, base = full
+        let id = generation, boosted = lift, base = full, extended = longer
         let selected = multi ? reference : Array(reference.prefix(80000))
         if model == nil { model = try? RVCEngine(dir) }
         guard let runner = model else { status = "Cannot load model"; return }
@@ -224,7 +227,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         audio = nil
         result = ""
         let job = Task.detached(priority: .userInitiated) {
-            try runner.convert(source: boosted ? Levels.lift(source) : source, reference:selected,full:base) { stage in
+            try runner.convert(source: boosted ? Levels.lift(source) : source, reference:selected,full:base,longer:extended) { stage in
                 Task { @MainActor [weak self] in
                     if let self, self.generation == id && self.busy { self.status = stage }
                 }
@@ -236,8 +239,9 @@ private enum ProbeError: Error { case capture, invalidAudio }
             do {
                 let output = try await job.value
                 guard id == generation else { return }
+                conditioning = selected
                 audio = output
-                result = runner.report + "\n" + Levels.check(source,output)
+                result = (extended ? "800 ms" : "640 ms") + " · " + runner.report + "\n" + Levels.check(source,output)
                 status = "Conversion ready"
             } catch { if generation == id { status = error.localizedDescription } }
         }
@@ -249,8 +253,8 @@ private enum ProbeError: Error { case capture, invalidAudio }
     }
     func play() {
         guard !busy, let audio else { return }
-        status = "Playing converted clip"
-        startPlayback(audio)
+        status = "Playing " + finish.rawValue
+        startPlayback(finish.render(audio, reference:conditioning))
     }
     private func startPlayback(_ preview: [Float]) {
         guard !preview.isEmpty,
@@ -306,9 +310,13 @@ struct ContentView: View {
                         Button("Play original clip") { lab.listen(lab.source, "Playing original") }.disabled(lab.busy)
                     }
                     if lab.audio != nil {
-                        Button("Play converted clip", systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
+                        Picker("Sound",selection:$lab.finish) {
+                            ForEach(Finish.allCases,id: \.rawValue) { f in Text(f.rawValue).tag(f) }
+                        }.pickerStyle(.segmented).disabled(lab.busy)
+                        Text("Original is the raw conversion. HD adjusts treble using your reference. Switch after playback without converting again.").font(.caption)
+                        Button("Play " + lab.finish.rawValue, systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("X-VC 1 · Offline · Compare audio") }
+                } header: { Text("X-VC 2 · Offline · Compare audio") }
                 Section("1   Target voice") {
 
                     Button("Import reference", systemImage: "folder") { target = true; picking = true }
@@ -316,7 +324,7 @@ struct ContentView: View {
                         Text(lab.referenceName).font(.caption)
                         if voice.count > 80000 {
                             Toggle("Use up to 8 seconds", isOn: $lab.multi)
-                            Text(lab.multi ? "Using 8 seconds from two clear sections." : "Using one active 5-second section.").font(.caption)
+                            Text(lab.multi ? "Using one continuous 8-second section." : "Using one active 5-second section.").font(.caption)
                         }
                     }
                     Text("Choose a 10–30 second WAV or M4A of a single speaker who gave permission. The app skips sections with clipping or too little speech.").font(.footnote)
@@ -333,6 +341,8 @@ struct ContentView: View {
                     Text("Convert again to apply changes. Lift raises softer sections by up to 6 dB before conversion.").font(.footnote)
                 }.disabled(lab.busy)
                 Section("3   Convert") {
+                    Toggle("Fewer joins · experimental", isOn:$lab.longer)
+                    Text("Keeps 800 ms per window instead of 640 ms. Less context may affect pronunciation.").font(.caption)
                     Toggle("Smooth joins",isOn:$lab.full)
                     Text("Compare both settings on the same recording if you hear glitches. Keep the app open.").font(.footnote)
                     Button("Convert on iPhone", systemImage: "wand.and.stars") { lab.convert() }

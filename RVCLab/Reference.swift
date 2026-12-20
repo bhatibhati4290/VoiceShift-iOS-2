@@ -83,17 +83,33 @@ enum VoiceProfile {
 
     static func referenceBlocks(_ samples: [Float]) throws -> [Float] {
         let first = try select(samples)
-        var blocks = [[Float]]()
-        for start in stride(from:0,through:samples.count-size,by:size) {
-            let part = Array(samples[start..<(start+size)])
-            if let clean = try? select(part) {
-                blocks.append(clean)
+        // Prefer contiguous speech. Reject clipping before normalization.
+        var best = first
+        var high = -Float.infinity
+        for n in [128000, size] {
+            guard samples.count >= n else { continue }
+            for start in stride(from:0, through:samples.count-n, by:4000) {
+                let x = Array(samples[start..<(start+n)])
+                guard x.allSatisfy({$0.isFinite}), x.lazy.filter({abs($0)>0.995}).prefix(10).count < 10 else { continue }
+                let rms = Levels.blocks(x)
+                let sorted = rms.sorted()
+                let loud = sorted[sorted.count*9/10]
+                guard loud > 0.003 else { continue }
+                let floor = sorted[sorted.count/10]
+                let threshold = max(0.002, loud*0.10, floor*1.6)
+                let active = rms.filter { $0 > threshold }.count
+                let fraction = Float(active)/Float(rms.count)
+                guard fraction >= 0.4 else { continue }
+                let score = fraction - 0.45*floor/loud - 0.1*(rms.first!+rms.last!)/loud
+                if score > high {
+                    high = score
+                    let peak = x.reduce(Float.zero){max($0,abs($1))}
+                    best = x.map { $0*min(6,0.75/peak) }
+                }
             }
-            if blocks.count >= 6 { break }
+            if high.isFinite { break }
         }
-        guard blocks.count > 1 else { return first }
-        let ranked = blocks.map { block in (block, Levels.blocks(block).filter { $0 > 0.015 }.count) }
-        return ranked.sorted { $0.1 > $1.1 }.flatMap { $0.0 }
+        return best
     }
 
     static func phraseSamples(_ samples: [Float]) throws -> [Float] {
@@ -165,5 +181,78 @@ enum Levels {
             if run >= 4 { return String(format: "Possible output dip near %.2f s", Double(i-3)*0.02) }
         }
         return "No sustained output dip detected"
+    }
+}
+
+enum Finish: String, CaseIterable {
+    case original = "Original", natural = "Natural", studio = "Studio", hd = "HD"
+
+    // Peaking biquad at 16 kHz, Q = 0.85.
+    static func bell(_ x:[Float], _ hz:Double, _ db:Double) -> [Float] {
+        let w = Double.pi*hz/8000
+        let a = pow(10.0,db/40)
+        let alpha = sin(w)/1.7
+        let norm = 1/(1+alpha/a)
+        let b0 = (1+alpha*a)*norm, b1 = -2*cos(w)*norm
+        let b2 = (1-alpha*a)*norm, a2 = (1-alpha/a)*norm
+        var u = 0.0, v = 0.0
+        return x.map { sample in
+            let s = Double(sample), y = b0*s+u
+            u = b1*(s-y)+v
+            v = b2*s-a2*y
+            return Float(y)
+        }
+    }
+
+    // Reference-trained nearest-neighbour regression of treble energy.
+    // Match on level and low/mid spectral balance, never copy voice samples.
+    struct Frame {
+        let level: Float, bass: Float, mid: Float, air: Float
+        func distance(_ b:Frame) -> Float {
+            abs(level-b.level)*0.35 + abs(bass-b.bass) + abs(mid-b.mid)
+        }
+    }
+    static func frames(_ x:[Float]) -> [Frame] {
+        let rms = Levels.blocks(x)
+        let norm = max(0.00001,rms.sorted()[rms.count*9/10])
+        func band(_ hz:Double) -> [Float] {
+            let y = bell(x,hz,6)
+            return Levels.blocks(zip(y,x).map { $0.0-$0.1 })
+        }
+        let low = band(300), mid = band(1450), top = band(4800)
+        return rms.indices.map { i in
+            let r = max(0.00001,rms[i])
+            return Frame(level:r/norm,bass:low[i]/r,mid:mid[i]/r,air:top[i]/r)
+        }
+    }
+    func render(_ x:[Float], reference:[Float]) -> [Float] {
+        guard self != .original, !x.isEmpty else { return x }
+        let strong = self == .studio
+        var y = Self.bell(x,340,strong ? -2.6 : -1.35)
+        y = Self.bell(y,3150,strong ? 3.0 : 1.45)
+        if strong { y = Self.bell(y,5600,1.1) }
+        if self == .hd && !reference.isEmpty {
+            let bank = Self.frames(reference).filter { $0.level > 0.08 }
+            let air = Self.bell(y,4800,6)
+            let gains = Self.frames(y).map { f -> Float in
+                guard f.level > 0.08, bank.count >= 12 else { return 0 }
+                let nearest = bank.sorted { f.distance($0) < f.distance($1) }.prefix(12)
+                let target = nearest.reduce(Float.zero){$0+$1.air}/12
+                return min(0.38,max(-0.18,(target-f.air)/max(0.12,f.air)*0.5))
+            }
+            var g:Float = 0
+            for i in y.indices {
+                g += (gains[i/320]-g)*0.003
+                y[i] += g*(air[i]-y[i])
+            }
+        }
+        let balanced = Levels.lift(y)
+        let mix:Float = strong ? 0.48 : 0.22
+        for i in y.indices { y[i] += mix*(balanced[i]-y[i]) }
+        let e = x.reduce(Float.zero){$0+$1*$1}
+        let out = y.reduce(Float.zero){$0+$1*$1}
+        let peak = y.reduce(Float.zero){max($0,abs($1))}
+        let gain = min(sqrt(e/max(out,1e-12)),0.94/max(peak,1e-6))
+        return y.map{$0*gain}
     }
 }

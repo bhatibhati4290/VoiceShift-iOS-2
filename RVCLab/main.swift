@@ -32,5 +32,15 @@ do {
     let match=cosine(env(preview),env(expected))
     print("CHECK preview",match,e.report)
     guard preview.count==80000,match>0.80,preview.allSatisfy({$0.isFinite && abs($0)<1}) else {throw XError("Preview mismatch")}
-    print("PASS XVC")
+    let selected = try VoiceProfile.referenceBlocks(ref+ref+ref)
+    precondition(selected.count == 128000 || selected.count == 80000)
+    for f in Finish.allCases {
+        let out = f.render(preview,reference:selected)
+        precondition(out.count == preview.count && out.allSatisfy{$0.isFinite && abs($0)<1})
+        precondition((out == preview) == (f == .original))
+        print("PASS",f.rawValue,cosine(env(out),env(preview)))
+    }
+    let longer = try e.convert(source:x,reference:selected,longer:true){print($0)}
+    precondition(longer.count == x.count && longer.allSatisfy{$0.isFinite && abs($0)<1})
+    print("PASS XVC",e.report)
 } catch {print("XVC failed",error);exit(1)}
