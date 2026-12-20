@@ -1,0 +1,68 @@
+name: XVC diagnostics
+on:
+  push:
+    branches: [experiment/xvc4-map]
+permissions:
+  contents: read
+jobs:
+  weights:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install -q onnx
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          python -u - <<'PY'
+          import torch,onnx,json,subprocess,hashlib,collections
+          def fetch(url,path,sha):
+              subprocess.run(['curl','-fsSL','--retry','3',url,'-o',path],check=True)
+              with open(path,'rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==sha
+          info=json.loads(subprocess.check_output(['curl','-fsSL','--retry','3','https://huggingface.co/api/models/chenxie95/X-VC?blobs=true']))
+          sha=next(f['lfs']['sha256'] for f in info['siblings'] if f['rfilename']=='xvc.pt')
+          print('DATA revision',info['sha'],sha)
+          fetch('https://huggingface.co/chenxie95/X-VC/resolve/'+info['sha']+'/xvc.pt','x.pt',sha)
+          x=torch.load('x.pt',map_location='cpu',weights_only=True,mmap=True)
+          def walk(d,p=''):
+              for k,v in d.items():
+                  if isinstance(v,dict):yield from walk(v,p+str(k)+'.')
+                  elif torch.is_tensor(v):yield p+str(k),v
+          t=dict(walk(x))
+          print('DATA keys',len(t),list(t)[:5],list(t)[-4:])
+          print('DATA groups',collections.Counter('.'.join(k.split('.')[:3]) for k in t).most_common(15))
+          def digest(a):return hashlib.sha256(a.tobytes()).digest()
+          hashes={digest(v.float().numpy()):k for k,v in t.items() if v.numel()>100}
+          for k,a in list(t.items()):
+              if k.endswith('.parametrizations.weight.original0'):
+                  v=t[k[:-1]+'1']
+                  hashes[digest(torch._weight_norm(v,a,0).numpy())]=k
+          for name,hashval in {"converter.onnx":"636a95d653b4b75a2007efc03f753cf7cb278364fc6e1442d5b076065dd14d3e","sac_decoder.onnx":"b66fe38f4298fd762b0414d513968d3cc97e55f4b2916db84e669c2e43563b9e","sac_encoder.onnx":"06ddc98b9d43b294b27b4ccfc43072257531c36d03f275e7103099cb563cedf5","semantic_tokenizer.onnx":"f615981a54172d4060da4255739c06e80b17d59ec879220c6a9834dff12b69c8","speaker_encoder.onnx":"13a1b5f83617b8ade46445317b4ad90e5a9f3c4238b1689b6c4a3c60444e6d34","flashsr.onnx":"e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"}.items():
+              if not name.startswith(('converter','sac')):continue
+              fetch('https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/'+name,name,hashval)
+              g=onnx.load(name).graph
+              if name.startswith('sac'):
+                  prefix='acoustic_'+name[4:-5]+'.'
+                  for root in ['generator.','ema_generator.ema_model.']:
+                      diffs=[]
+                      for a in g.initializer:
+                          key=root+prefix+a.name
+                          if key in t:
+                              v=onnx.numpy_helper.to_array(a)
+                              q=t[key].float().numpy()
+                              if v.size==q.size:
+                                  import numpy as np
+                                  diffs.append(float(np.linalg.norm(v.flatten()-q.flatten())/max(1e-9,np.linalg.norm(q))))
+                      print('DATA direct',name,root,len(diffs),np.median(diffs) if diffs else None)
+              import numpy as np
+              nodes={i:n for n in g.node for i in n.input}
+              counter=collections.Counter()
+              for a in g.initializer:
+                  v=onnx.numpy_helper.to_array(a)
+                  node=nodes.get(a.name)
+                  if node is None:continue
+                  key=(node.op_type,a.name.startswith('onnx'),v.ndim)
+                  counter[key]+=1
+                  if counter[key]<=2 or (name=='converter.onnx' and v.size>=5000000):
+                      print('MAP',name,a.name,v.shape,node.name,node.op_type)
+              print('MAP types',counter)
+              if name.startswith('converter'):
+                  print('MAP keys',[k for k in t if k.startswith('generator.') and ('adapter' in k or 'acoustic_converter' in k)][:42])
+                  print('MAP big',[(k,tuple(v.shape)) for k,v in t.items() if k.startswith('generator.') and v.numel()>5000000])
