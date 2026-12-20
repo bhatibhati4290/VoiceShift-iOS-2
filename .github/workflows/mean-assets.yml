@@ -1,0 +1,24 @@
+name: MeanVC2 verified weights
+on:
+  push:
+    branches: ['experiment/meanvc-assets']
+permissions:
+  contents: read
+jobs:
+  weights:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          curl -fsSL https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/index.json | tail -25
+          mkdir MeanWeights && cd MeanWeights
+          python3 -u ../RVCLab/download_mean.py
+          du -h *
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeanWeights
+          path: MeanWeights
+          retention-days: 2
+          compression-level: 0
