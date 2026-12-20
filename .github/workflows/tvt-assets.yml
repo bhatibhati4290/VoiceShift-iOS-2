@@ -26,7 +26,7 @@ jobs:
           from tvtsyn_inference.audio import load_audio,resample
           out=pathlib.Path('../weights')
           out.mkdir()
-          print(model.config,flush=True)
+          print(model.config["speaker_models"],flush=True)
           for name in model.config['artifacts']['onnx']:
               p=model.root/name
               print(name,p.stat().st_size)
@@ -42,6 +42,8 @@ jobs:
           x.tofile('../ref.bin')
           src.tofile('../src.bin')
           model.convert(src,emb).tofile('../expected.bin')
+          other=np.resize(src,80000).astype('float32')
+          other_emb=model.encode_speaker(other)
           class Encoder(torch.nn.Module):
               def __init__(self):
                   super().__init__()
@@ -57,7 +59,13 @@ jobs:
           enc=ort.InferenceSession(str(out/'voice.onnx'))
           actual=enc.run(None,{'audio':x[None]})[0]
           print('speaker error',np.max(abs(actual-emb)))
-          assert np.allclose(actual,emb,atol=.003,rtol=.003)
+          for wave,reference in [(x,emb),(other,other_emb)]:
+              test=enc.run(None,{'audio':wave[None]})[0]
+              for segment in [slice(0,512),slice(512,None)]:
+                  a,b=test[:,segment],reference[:,segment]
+                  relative=np.linalg.norm(a-b)/np.linalg.norm(b)
+                  print("relative error",relative)
+                  assert relative<0.001 and abs(a-b).max()<0.02
           (out/'sources.json').write_text(json.dumps(model.config,indent=2))
           PY
           ls -lh ../weights
