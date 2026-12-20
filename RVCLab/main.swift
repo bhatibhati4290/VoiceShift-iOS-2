@@ -32,6 +32,9 @@ do {
     let match=cosine(env(preview),env(expected))
     print("CHECK preview",match,e.report)
     guard preview.count==80000,match>0.65,preview.allSatisfy({$0.isFinite && abs($0)<1}) else {throw XError("Preview mismatch")}
+    let repeatPreview = try e.convert(source:x,reference:ref){_ in}
+    precondition(e.referenceHit && cosine(preview,repeatPreview)>0.999)
+    print("PASS reference cache")
     let selected = try VoiceProfile.referenceBlocks(ref+ref+ref)
     precondition(selected.count == 128000 || selected.count == 80000)
     for f in Finish.allCases {
@@ -44,6 +47,8 @@ do {
     precondition(longer.count == 3*x.count && longer.allSatisfy{$0.isFinite && abs($0)<1})
     for input in [preview,longer] {
         let hd = try e.enhance(input)
+        let second = try e.enhance(input)
+        precondition(hd == second && e.enhancementReport.contains("cached"))
         let mono = stride(from:0,to:hd.count,by:3).map{hd[$0]}
         let alignment = cosine(env(input),env(mono))
         print("FlashSR alignment",alignment,hd.count,"sample correlation",cosine(input,mono))

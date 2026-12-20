@@ -90,9 +90,10 @@ private enum ProbeError: Error { case capture, invalidAudio }
     @Published var busy = false
     @Published var status = "Record or import a short phrase"
     @Published var duration = 5
-    @Published var finish = Finish.original
+    @Published var finish = Finish.hd
     @Published var longer = false
-    @Published var neural = false
+    @Published var neural = true
+    @Published var srInfo = ""
     @Published var blend = false
     @Published var core = false
     private var conditioning = [Float]()
@@ -132,7 +133,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         conditioning = []; reference = nil; referenceName = ""
         source = nil
         model = nil
-        audio = nil
+        srInfo = ""; audio = nil
         busy = false
         result = ""
         diagnostics = ""
@@ -158,13 +159,13 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 if target {
                     reference = values
                     referenceName = url.lastPathComponent
-                    audio = nil; result = ""
+                    srInfo = ""; audio = nil; result = ""
                     status = "Reference ready"
                     return
                 }
                 source = values
                 diagnostics = "From Files · " + url.lastPathComponent
-                audio = nil
+                srInfo = ""; audio = nil
                 result = ""
                 status = "Phrase ready"
             } catch { if id == generation { status = error.localizedDescription } }
@@ -173,7 +174,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     func record() {
         guard !busy else { return }
         generation = UUID()
-        audio = nil
+        srInfo = ""; audio = nil
         result = ""
         let seconds = duration
         let ticks = (seconds + 3) * 20
@@ -227,7 +228,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         guard let runner = model else { status = "Cannot load model"; return }
         busy = true
         status = "Starting X-VC"
-        audio = nil
+        srInfo = ""; audio = nil
         result = ""
         let job = Task.detached(priority: .userInitiated) {
             try runner.convert(source: boosted ? Levels.lift(source) : source, reference:selected,full:base,longer:extended,blend:mix,core:useCore) { stage in
@@ -271,6 +272,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 let enhanced = try await job.value
                 guard generation == id else { return }
                 worker = nil
+                srInfo = runner.enhancementReport
                 status = "Playing " + finish.rawValue + " · 48 kHz"
                 startPlayback(enhanced, rate:48000)
             } catch {
@@ -328,7 +330,13 @@ struct ContentView: View {
                         if lab.busy { ProgressView() }
                         Text(lab.status).font(.headline)
                     }
-                    if !lab.result.isEmpty { Text(lab.result).monospacedDigit() }
+                    if !lab.result.isEmpty {
+                        Text(lab.result.components(separatedBy:"\nLoad + run").first ?? lab.result).monospacedDigit()
+                        if !lab.srInfo.isEmpty { Text(lab.srInfo).font(.caption) }
+                        DisclosureGroup("Full timing and diagnostics") {
+                            Text(lab.result).font(.caption.monospacedDigit()).textSelection(.enabled)
+                        }
+                    }
                     if lab.reference != nil {
                         Button("Play reference · 5 s") { lab.listen(lab.reference.map { Array($0.prefix(80000)) }, "Playing reference") }.disabled(lab.busy)
                     }
@@ -343,7 +351,7 @@ struct ContentView: View {
                         Text("Original is the raw conversion. HD adjusts treble using your reference. Switch after playback without converting again.").font(.caption)
                         Button("Play " + lab.finish.rawValue, systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("X-VC 3 · Offline · Compare audio") }
+                } header: { Text("X-VC 4 · Offline · Compare audio") }
                 Section("1   Target voice") {
 
                     Button("Import reference", systemImage: "folder") { target = true; picking = true }
@@ -381,9 +389,9 @@ struct ContentView: View {
                 Section {
                     Button("Stop and clear all audio", role: .destructive) { lab.clear() }
                 } footer: {
-                    Text("All six models included. No uploads or saved profiles. Leaving the app clears audio and cached speech features. X-VC · FluffyVoices Polish fine-tune. An active model operation can take a moment to stop.")
+                    Text("All six models included. No uploads or saved profiles. Leaving the app clears audio and cached speech features. X-VC · Original X-VC converter and codec weights in FluffyVoices graphs. An active model operation can take a moment to stop.")
                 }
-            }.navigationTitle("VoiceShift X-VC 3")
+            }.navigationTitle("VoiceShift X-VC 4")
         }
         .fullScreenCover(isPresented: $picking) {
             ReferencePicker { url in

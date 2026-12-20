@@ -1,8 +1,8 @@
-name: XVC 3 native
-run-name: Offline XVC 3 on macOS 26
+name: XVC 4 native
+run-name: Offline XVC 4 on macOS 26
 on:
   push:
-    branches: ['experiment/xvc-ios-3']
+    branches: ['experiment/xvc-ios-4']
     paths:
       - '.github/workflows/xvc-offline.yml'
       - 'RVCLab/**'
@@ -38,7 +38,7 @@ jobs:
           cd RVCLab
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.xvc3offline CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.xvc4offline CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -58,6 +58,12 @@ jobs:
           path: Models
           run-id: 50510745956
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: OriginalXVC4
+          path: Models
+          run-id: 50614463550
+          github-token: ${{ github.token }}
       - name: Run native inference and check unsigned package
         run: |
           set -eu
@@ -65,9 +71,15 @@ jobs:
           import json,subprocess,hashlib,os
           os.chdir('Models')
           json.dump({"converter.onnx":"636a95d653b4b75a2007efc03f753cf7cb278364fc6e1442d5b076065dd14d3e","sac_decoder.onnx":"b66fe38f4298fd762b0414d513968d3cc97e55f4b2916db84e669c2e43563b9e","sac_encoder.onnx":"06ddc98b9d43b294b27b4ccfc43072257531c36d03f275e7103099cb563cedf5","semantic_tokenizer.onnx":"f615981a54172d4060da4255739c06e80b17d59ec879220c6a9834dff12b69c8","speaker_encoder.onnx":"13a1b5f83617b8ade46445317b4ad90e5a9f3c4238b1689b6c4a3c60444e6d34","flashsr.onnx":"e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"},open("hashes.json","w"))
-          for file,expected in json.load(open('hashes.json')).items():
+          original=json.load(open("original.json"))
+          assert original=={'converter.onnx': '6aa43e7a5c00c6de161dc28b6f4c1c144af76e16abd6250f9827b56eeebf5dfb', 'sac_decoder.onnx': '223c9d855902cb246ddedece3b6f3ea14200684763aa1e10cd13d2a51af4b1eb', 'sac_encoder.onnx': 'd5daabfcaac9ba9ba088859545b192125fa21aeae217be88294fce9983f78c1c'}
+          assert set(original)=={"sac_encoder.onnx","sac_decoder.onnx","converter.onnx"}
+          hashes=json.load(open("hashes.json"))
+          hashes.update(original)
+          json.dump(hashes,open("hashes.json","w"))
+          for file,expected in hashes.items():
               print('Downloading',file)
-              subprocess.run(['curl','-fsSL','--retry','3','--max-time','480',('https://huggingface.co/YatharthS/FlashSR/resolve/3e19cc92e655c2e0661e6268efdade60f42fd0b8/onnx/model.onnx' if file=='flashsr.onnx' else 'https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/'+file),'-o',file],check=True)
+              if file not in original: subprocess.run(['curl','-fsSL','--retry','3','--max-time','480',('https://huggingface.co/YatharthS/FlashSR/resolve/3e19cc92e655c2e0661e6268efdade60f42fd0b8/onnx/model.onnx' if file=='flashsr.onnx' else 'https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/'+file),'-o',file],check=True)
               h=hashlib.sha256()
               with open(file,'rb') as f:
                   for block in iter(lambda:f.read(4194304),b''): h.update(block)
@@ -75,7 +87,7 @@ jobs:
           PY
           test "$(find Models -name '*.onnx' | wc -l | tr -d ' ')" = 6
           app=Payload/RVCLab.app
-          echo "X-VC by Jerrister and collaborators. Bundled models: JohnBlvck/FluffyVoices, a Polish adaptation. https://huggingface.co/JohnBlvck/FluffyVoices" > "$app/Notices.txt"
+          echo "X-VC by Jerrister and collaborators. Original generator converter and codec weights https://huggingface.co/chenxie95/X-VC in modified ONNX graphs from JohnBlvck/FluffyVoices. Speaker and tokenizer from https://huggingface.co/JohnBlvck/FluffyVoices" > "$app/Notices.txt"
           curl -fsSL --retry 3 https://raw.githubusercontent.com/Jerrister/X-VC/main/LICENSE -o "$app/XVC-License.txt"
           curl -fsSL --retry 3 https://huggingface.co/JohnBlvck/FluffyVoices/raw/5a88e1c317324f2cf34bfc047e17ef06350eef80/README.md -o "$app/ModelCard.md"
           echo "FlashSR by YatharthS, Apache 2.0 https://huggingface.co/YatharthS/FlashSR" >> "$app/Notices.txt"
@@ -112,21 +124,21 @@ jobs:
           cp Models/*.raw "$app/"
           /usr/bin/time -l ./RVCCheck "$PWD/$app"
           rm "$app"/*.raw
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.xvc3offline
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.xvc4offline
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -q -6 -r VoiceShift-XVC-3-Offline-unsigned.ipa Payload
-          unzip -tq VoiceShift-XVC-3-Offline-unsigned.ipa
-          file=VoiceShift-XVC-3-Offline-unsigned.ipa
+          zip -q -6 -r VoiceShift-XVC-4-Offline-unsigned.ipa Payload
+          unzip -tq VoiceShift-XVC-4-Offline-unsigned.ipa
+          file=VoiceShift-XVC-4-Offline-unsigned.ipa
           echo "SIZE $(stat -f %z "$file")"
           test "$(stat -f %z "$file")" -lt 2147483648
           shasum -a 256 "$file"
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-XVC-3-Offline-unsigned
-          path: VoiceShift-XVC-3-Offline-unsigned.ipa
+          name: VoiceShift-XVC-4-Offline-unsigned
+          path: VoiceShift-XVC-4-Offline-unsigned.ipa
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
@@ -135,7 +147,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          file=VoiceShift-XVC-3-Offline-unsigned.ipa
-          gh release create "xvc3-$GITHUB_RUN_ID" "$file" --prerelease --title "X-VC 3 Offline" --notes "Unsigned iPhone test. Download IPA. Build source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA separate from automatic tag archives. Includes all models. SHA256 $(shasum -a 256 "$file")"
+          file=VoiceShift-XVC-4-Offline-unsigned.ipa
+          gh release create "xvc4-$GITHUB_RUN_ID" "$file" --prerelease --title "X-VC 4 Offline" --notes "Unsigned iPhone test. Download IPA. Build source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA separate from automatic tag archives. Includes all models. SHA256 $(shasum -a 256 "$file")"
 
-          gh release view "xvc3-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
+          gh release view "xvc4-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
