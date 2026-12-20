@@ -239,3 +239,77 @@ struct VoiceGain {
         return String(format:"%.0f dBFS · ",db(level(y)))+info
     }
 }
+
+struct SteadyInput {
+    private var prev:Float=0, hp:Float=0, envelope:Float=0
+    private(set) var gain:Float=1
+    mutating func apply(_ x:[Float])->[Float] {
+        var y=x
+        for i in x.indices {
+            hp=0.966*(hp+x[i]-prev)
+            prev=x[i]
+            y[i]=hp
+        }
+        let rms=VoiceGain.level(y)
+        if rms>0.001 {
+            envelope=max(rms,0.91*envelope)
+        }
+        let target:Float = envelope>0 ? min(20,max(0.35,0.085/envelope)) : 1
+        let rate:Float=target<gain ? 0.004 : 0.00055
+        for i in y.indices {
+            gain += rate*(target-gain)
+            let z=y[i]*gain
+            y[i]=0.93*tanh(z/0.93)
+        }
+        return y
+    }
+    static func full(_ x:[Float])->[Float] {
+        var s=SteadyInput(),y=[Float]()
+        for i in stride(from:0,to:x.count,by:1600) {
+            y+=s.apply(Array(x[i..<min(i+1600,x.count)]))
+        }
+        return y
+    }
+    static func summary(_ x:[Float])->String {
+        let rms=Levels.blocks(x).sorted()
+        guard !rms.isEmpty else {return ""}
+        var last:Float=0, diff:Float=0
+        for v in x {diff+=(v-last)*(v-last);last=v}
+        let bright=sqrt(diff/Float(x.count))/max(0.000001,VoiceGain.level(x))
+        return String(format:"Quiet / loud frames %.0f / %.0f dBFS · brightness %.2f",VoiceGain.db(rms[rms.count/10]),VoiceGain.db(rms[rms.count*9/10]),bright)
+    }
+}
+
+// A short high-pass FIR at 3.6 kHz. Gate by local high-band energy.
+// The one-sided filter adds no lookahead to the playback scheduler.
+struct Consonants {
+    static let taps:[Float] = (0...30).map { i in
+        let n=Double(i-15)
+        let lp=n==0 ? 0.45 : sin(Double.pi*0.45*n)/(Double.pi*n)
+        let win=0.54-0.46*cos(Double.pi*Double(i)/30)
+        return Float((n==0 ? 1.0 : 0.0)-lp*win)
+    }
+    private var past=[Float](repeating:0,count:30)
+    private var amount:Float=0
+    mutating func add(_ x:[Float],to voice:[Float])->[Float] {
+        precondition(x.count==voice.count)
+        let data=past+x
+        past=Array(data.suffix(30))
+        var out=voice,high=x
+        for i in x.indices {
+            var sum:Float=0
+            for j in 0...30 {sum+=data[i+j]*Self.taps[j]}
+            high[i]=sum
+        }
+        for i in stride(from:0,to:x.count,by:160) {
+            let r=i..<min(i+160,x.count)
+            let a=VoiceGain.level(Array(x[r])),h=VoiceGain.level(Array(high[r]))
+            let desired:Float = h>0.004 ? 0.24*min(1,max(0,(h/max(a,0.001)-0.20)*3)) : 0
+            for k in r {
+                amount+=0.035*(desired-amount)
+                out[k]=max(-0.97,min(0.97,voice[k]+amount*high[k]))
+            }
+        }
+        return out
+    }
+}
