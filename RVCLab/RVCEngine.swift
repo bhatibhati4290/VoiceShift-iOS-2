@@ -23,14 +23,14 @@ final class TVTEngine {
             throw XError("Converter · " + String(cString:error))
         }
         handle=h
-        block=mode==3 ? 1280:7040
+        block=1600
     }
     deinit { mean_close(handle) }
     func reset(){mean_reset(handle)}
     func step(_ x:[Float]) throws -> [Float] {
         try Task.checkCancellation()
         guard x.count==block else { throw XError("Incorrect block length") }
-        var buffer = [Float](repeating:0,count:3840)
+        var buffer = [Float](repeating:0,count:block)
         var error = [CChar](repeating:0,count:1024)
         let n=mean_step(handle,x,&buffer,&error)
         guard n>=0 else {throw XError(String(cString:error))}
@@ -44,7 +44,7 @@ final class TVTEngine {
     func convert(_ x:[Float]) throws -> [Float] {
         reset()
         var out=[Float]()
-        let data=x+[Float](repeating:0,count:12800)
+        let data=x+[Float](repeating:0,count:2*block)
         for s in stride(from:0,through:data.count-block,by:block) {
             out += try step(Array(data[s..<s+block]))
             if out.count>=x.count {break}
