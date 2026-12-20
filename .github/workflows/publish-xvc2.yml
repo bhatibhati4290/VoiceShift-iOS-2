@@ -1,0 +1,28 @@
+name: Publish tested XVC 2
+on:
+  push:
+    branches: ['experiment/publish-xvc2']
+    paths: ['.github/workflows/publish-xvc2.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoiceShift-XVC-2-Offline-unsigned
+          run-id: 50604802504
+          github-token: ${{ github.token }}
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          file=VoiceShift-XVC-2-Offline-unsigned.ipa
+          digest=04fa418334b021b5096bd5b281efca53aa63097e841cf93b0a90714ac118c7f8
+          echo "$digest  $file" | sha256sum --check
+          gh release create xvc2-offline "$file" --prerelease --title "X-VC 2 Offline" --notes "Unsigned iPhone test. Download the IPA. Build source https://github.com/$GH_REPO/tree/da4c807feff58176f5fc4cb89cbe48c4b316bf1a (separate from automatic tag archives). SHA256 $digest"
+          gh release view xvc2-offline --json assets --jq '.assets[].url'
