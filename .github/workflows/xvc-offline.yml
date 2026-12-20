@@ -1,8 +1,8 @@
-name: XVC 4 native
-run-name: Offline XVC 4 on macOS 26
+name: XVC 5 native
+run-name: Offline XVC 5 on macOS 26
 on:
   push:
-    branches: ['experiment/xvc-ios-4']
+    branches: ['experiment/xvc-ios-5']
     paths:
       - '.github/workflows/xvc-offline.yml'
       - 'RVCLab/**'
@@ -38,7 +38,7 @@ jobs:
           cd RVCLab
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.xvc4offline CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.xvc5offline CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -50,7 +50,7 @@ jobs:
           lib="$PWD/ort/runtimes/osx-x64/native"
           ln -s libonnxruntime.dylib "$lib/libonnxruntime.1.22.0.dylib"
           clang++ -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
-          swiftc -O -import-objc-header Bridge.h main.swift RVCEngine.swift Reference.swift Bridge.o -framework Accelerate -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../RVCCheck
+          swiftc -O -import-objc-header Bridge.h main.swift RVCEngine.swift Reference.swift Bridge.o -framework Accelerate -framework CoreML -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../RVCCheck
           otool -L ../RVCCheck
       - uses: actions/download-artifact@v4
         with:
@@ -64,6 +64,21 @@ jobs:
           path: Models
           run-id: 50614463550
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: XVC5Core
+          path: Native
+          run-id: 50619506699
+          github-token: ${{ github.token }}
+      - name: Compile fixed-shape native models
+        run: |
+          set -eu
+          for model in sac_encoder sac_decoder; do
+            path="$(find Native -name "$model.mlpackage" -type d | head -1)"
+            test -d "$path"
+            xcrun coremlcompiler compile "$path" Payload/RVCLab.app/
+            test -d "Payload/RVCLab.app/$model.mlmodelc"
+          done
       - name: Run native inference and check unsigned package
         run: |
           set -eu
@@ -87,7 +102,37 @@ jobs:
           PY
           test "$(find Models -name '*.onnx' | wc -l | tr -d ' ')" = 6
           app=Payload/RVCLab.app
-          echo "X-VC by Jerrister and collaborators. Original generator converter and codec weights https://huggingface.co/chenxie95/X-VC in modified ONNX graphs from JohnBlvck/FluffyVoices. Speaker and tokenizer from https://huggingface.co/JohnBlvck/FluffyVoices" > "$app/Notices.txt"
+          mkdir -p Original
+          cp Models/converter.onnx Original/
+          python3 -m venv /tmp/half
+          source /tmp/half/bin/activate
+          pip install -q onnx
+          python3 - <<'PY'
+          import onnx,numpy as np,json,hashlib
+          path='Models/converter.onnx'
+          model=onnx.load(path)
+          g=model.graph
+          casts=[]
+          names={n.input[1] for n in g.node if n.op_type=='MatMul'}
+          for a in g.initializer:
+              if a.name not in names:continue
+              name=a.name
+              q=onnx.numpy_helper.to_array(a).astype(np.float16)
+              assert np.isfinite(q).all()
+              a.CopyFrom(onnx.numpy_helper.from_array(q,name+'_half'))
+              casts.append(onnx.helper.make_node('Cast',[a.name],[name],to=onnx.TensorProto.FLOAT))
+          print('CHECK half matrices',len(casts))
+          assert len(casts)==140
+          nodes=list(g.node)
+          del g.node[:]
+          g.node.extend(casts+nodes)
+          onnx.checker.check_model(model)
+          onnx.save(model,path)
+          hashes=json.load(open('Models/hashes.json'))
+          hashes['converter.onnx']=hashlib.sha256(open(path,'rb').read()).hexdigest()
+          json.dump(hashes,open('Models/hashes.json','w'))
+          PY
+          echo "X-VC by Jerrister and collaborators. FP16 matrix storage and native codec derived from original generator converter and codec weights https://huggingface.co/chenxie95/X-VC in modified ONNX graphs from JohnBlvck/FluffyVoices. Speaker and tokenizer from https://huggingface.co/JohnBlvck/FluffyVoices" > "$app/Notices.txt"
           curl -fsSL --retry 3 https://raw.githubusercontent.com/Jerrister/X-VC/main/LICENSE -o "$app/XVC-License.txt"
           curl -fsSL --retry 3 https://huggingface.co/JohnBlvck/FluffyVoices/raw/5a88e1c317324f2cf34bfc047e17ef06350eef80/README.md -o "$app/ModelCard.md"
           echo "FlashSR by YatharthS, Apache 2.0 https://huggingface.co/YatharthS/FlashSR" >> "$app/Notices.txt"
@@ -122,23 +167,26 @@ jobs:
           PY
           mv Models/{speaker_encoder,converter,semantic_tokenizer,flashsr}.onnx "$app/"
           cp Models/*.raw "$app/"
+          for f in "$PWD/$app"/*; do
+            if [[ "$f" != */converter.onnx ]]; then ln -s "$f" Original/; fi
+          done
           /usr/bin/time -l ./RVCCheck "$PWD/$app"
           rm "$app"/*.raw
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.xvc4offline
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.xvc5offline
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
           du -h "$app"/*
-          zip -q -6 -r VoiceShift-XVC-4-Offline-unsigned.ipa Payload
-          unzip -tq VoiceShift-XVC-4-Offline-unsigned.ipa
-          file=VoiceShift-XVC-4-Offline-unsigned.ipa
+          zip -q -6 -r VoiceShift-XVC-5-Offline-unsigned.ipa Payload
+          unzip -tq VoiceShift-XVC-5-Offline-unsigned.ipa
+          file=VoiceShift-XVC-5-Offline-unsigned.ipa
           echo "SIZE $(stat -f %z "$file")"
           test "$(stat -f %z "$file")" -lt 2147483648
           shasum -a 256 "$file"
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceShift-XVC-4-Offline-unsigned
-          path: VoiceShift-XVC-4-Offline-unsigned.ipa
+          name: VoiceShift-XVC-5-Offline-unsigned
+          path: VoiceShift-XVC-5-Offline-unsigned.ipa
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
@@ -147,7 +195,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          file=VoiceShift-XVC-4-Offline-unsigned.ipa
-          gh release create "xvc4-$GITHUB_RUN_ID" "$file" --prerelease --title "X-VC 4 Offline" --notes "Unsigned iPhone test. Download IPA. Build source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA separate from automatic tag archives. Includes all models. SHA256 $(shasum -a 256 "$file")"
+          file=VoiceShift-XVC-5-Offline-unsigned.ipa
+          gh release create "xvc5-$GITHUB_RUN_ID" "$file" --prerelease --title "X-VC 5 Offline" --notes "Unsigned iPhone test. Download IPA. Build source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA separate from automatic tag archives. Includes all models. SHA256 $(shasum -a 256 "$file")"
 
-          gh release view "xvc4-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
+          gh release view "xvc5-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'

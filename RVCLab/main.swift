@@ -35,6 +35,19 @@ do {
     let repeatPreview = try e.convert(source:x,reference:ref){_ in}
     precondition(e.referenceHit && cosine(preview,repeatPreview)>0.999)
     print("PASS reference cache")
+    let original = try RVCEngine(URL(fileURLWithPath:FileManager.default.currentDirectoryPath).appendingPathComponent("Original"))
+    let fp32 = try original.convert(source:x,reference:ref){_ in}
+    let halfScore = cosine(env(fp32),env(preview))
+    print("CHECK half vs full",halfScore,cosine(fp32,preview))
+    guard halfScore > 0.98 else { throw XError("FP16 storage mismatch") }
+    let fast = try e.convert(source:x,reference:ref,core:true,fast:true){print($0)}
+    let similarity = cosine(env(fast),env(preview))
+    print("CHECK native vs CPU",similarity,cosine(fast,preview),e.report)
+    guard similarity>0.94,e.report.contains("Native Core ML") else {throw XError("Native codec comparison failed")}
+    let sustained = try e.convert(source:x,reference:ref,core:true,fast:true,stress:true){print($0)}
+    print("CHECK sustained",e.report)
+    guard cosine(env(fast),env(sustained))>0.98, e.report.contains("late chunks"),e.report.contains("Native Core ML") else {throw XError("Window processing mismatch")}
+    print("PASS native and repeated windows",similarity)
     let selected = try VoiceProfile.referenceBlocks(ref+ref+ref)
     precondition(selected.count == 128000 || selected.count == 80000)
     for f in Finish.allCases {

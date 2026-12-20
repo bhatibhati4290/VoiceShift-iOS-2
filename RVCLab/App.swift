@@ -92,10 +92,11 @@ private enum ProbeError: Error { case capture, invalidAudio }
     @Published var duration = 5
     @Published var finish = Finish.hd
     @Published var longer = false
-    @Published var neural = true
+    @Published var neural = false
     @Published var srInfo = ""
     @Published var blend = false
-    @Published var core = false
+    @Published var core = true
+    @Published var fast = true
     private var conditioning = [Float]()
     @Published var reference: [Float]?
     @Published var referenceName = ""
@@ -219,10 +220,10 @@ private enum ProbeError: Error { case capture, invalidAudio }
         }
     }
 
-    func convert() {
+    func convert(stress:Bool = false) {
         guard !busy, let source, let reference else { return }
         let dir = Bundle.main.bundleURL
-        let id = generation, boosted = lift, base = full, extended = longer, mix = blend, useCore = core
+        let id = generation, boosted = lift, base = full, extended = longer, mix = blend, useCore = core, speed = fast
         let selected = multi ? reference : Array(reference.prefix(80000))
         if model == nil { model = try? RVCEngine(dir) }
         guard let runner = model else { status = "Cannot load model"; return }
@@ -231,7 +232,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
         srInfo = ""; audio = nil
         result = ""
         let job = Task.detached(priority: .userInitiated) {
-            try runner.convert(source: boosted ? Levels.lift(source) : source, reference:selected,full:base,longer:extended,blend:mix,core:useCore) { stage in
+            try runner.convert(source: boosted ? Levels.lift(source) : source, reference:selected,full:base,longer:extended,blend:mix,core:useCore,fast:speed,stress:stress) { stage in
                 Task { @MainActor [weak self] in
                     if let self, self.generation == id && self.busy { self.status = stage }
                 }
@@ -245,7 +246,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                 guard id == generation else { return }
                 conditioning = selected
                 audio = output
-                result = (extended ? "2400 / 1920 ms" : "2400 / 1600 ms") + " · " + runner.report + "\n" + Levels.check(source,output)
+                result = (stress ? "Throughput" : (speed ? "Fast" : "Standard")) + " · " + (extended ? "2400 / 1920 ms" : "2400 / 1600 ms") + " · " + runner.report + "\n" + Levels.check(source,output)
                 status = "Conversion ready"
             } catch { if generation == id { status = error.localizedDescription } }
         }
@@ -258,6 +259,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     func play() {
         guard !busy, let audio else { return }
         status = "Playing " + finish.rawValue
+        srInfo = ""
         let wave = finish.render(audio, reference:conditioning)
         guard neural, let runner = model else { startPlayback(wave); return }
         let id = generation
@@ -351,7 +353,7 @@ struct ContentView: View {
                         Text("Original is the raw conversion. HD adjusts treble using your reference. Switch after playback without converting again.").font(.caption)
                         Button("Play " + lab.finish.rawValue, systemImage: "play.fill") { lab.play() }.disabled(lab.busy)
                     }
-                } header: { Text("X-VC 4 · Offline · Compare audio") }
+                } header: { Text("X-VC 5 · Offline · Compare audio") }
                 Section("1   Target voice") {
 
                     Button("Import reference", systemImage: "folder") { target = true; picking = true }
@@ -379,19 +381,23 @@ struct ContentView: View {
                 Section("3   Convert") {
                     Toggle("Fewer joins · experimental", isOn:$lab.longer)
                     Text("2,400 ms model. Keep 1,600 ms normally or 1,920 ms for fewer joins. Convert again to compare.").font(.caption)
-                    Toggle("Try Core ML for codec",isOn:$lab.core)
-                    Text("Experimental. May take longer to compile. CPU fallback on errors.").font(.caption)
+                    Toggle("Fast · four threads and reuse models",isOn:$lab.fast)
+                    Toggle("Native Core ML · FP16 codec",isOn:$lab.core)
+                    Text("Compare with CPU on the same phrase. First use can take longer. Clear audio to release loaded models.").font(.caption)
                     Toggle("Smooth joins",isOn:$lab.full)
                     Text("Compare both settings on the same recording if you hear glitches. Keep the app open.").font(.footnote)
                     Button("Convert on iPhone", systemImage: "wand.and.stars") { lab.convert() }
                         .disabled(lab.reference == nil || lab.source == nil)
+                    Button("Test 30 s of audio", systemImage:"timer") { lab.convert(stress:true) }
+                        .disabled(!lab.fast || lab.reference == nil || lab.source == nil)
+                    Text("Fast mode repeats the same windows without FlashSR. The test measures processing capacity, excluding microphone and playback delay. A mean below the budget is faster than real time.").font(.caption)
                 }.disabled(lab.busy)
                 Section {
                     Button("Stop and clear all audio", role: .destructive) { lab.clear() }
                 } footer: {
-                    Text("All six models included. No uploads or saved profiles. Leaving the app clears audio and cached speech features. X-VC · Original X-VC converter and codec weights in FluffyVoices graphs. An active model operation can take a moment to stop.")
+                    Text("All models included. No uploads or saved profiles. Leaving the app clears audio and cached speech features. X-VC · Original X-VC converter and codec weights in FluffyVoices graphs. An active model operation can take a moment to stop.")
                 }
-            }.navigationTitle("VoiceShift X-VC 4")
+            }.navigationTitle("VoiceShift X-VC 5")
         }
         .fullScreenCover(isPresented: $picking) {
             ReferencePicker { url in

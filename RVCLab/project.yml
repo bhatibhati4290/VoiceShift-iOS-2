@@ -29,11 +29,11 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: "c++17"
         HEADER_SEARCH_PATHS: "$(SRCROOT)/headers"
         OTHER_LDFLAGS: "$(inherited) -lc++"
-        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.xvc4offline
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.xvc5offline
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Record a short local X-VC preview."
-        INFOPLIST_KEY_CFBundleDisplayName: "XVC 4 Offline"
+        INFOPLIST_KEY_CFBundleDisplayName: "XVC 5 Offline"
         TARGETED_DEVICE_FAMILY: "1"
-        CURRENT_PROJECT_VERSION: 5
-        MARKETING_VERSION: "0.5"
+        CURRENT_PROJECT_VERSION: 6
+        MARKETING_VERSION: "0.6"

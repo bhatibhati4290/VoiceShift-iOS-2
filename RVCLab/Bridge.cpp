@@ -11,11 +11,12 @@ void *seed_open(const char *path, int core) {
     try {
         static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "RVCLab");
         Ort::SessionOptions opts;
-        opts.SetIntraOpNumThreads(2);
+        opts.SetIntraOpNumThreads(core == 5 ? 4 : 2);
         opts.DisableCpuMemArena();
-        if(core) opts.AppendExecutionProvider("CoreML", {{"ModelFormat","MLProgram"},{"MLComputeUnits","ALL"}});
+        opts.AddConfigEntry("session.intra_op.allow_spinning","0");
+        if(core == 1) opts.AppendExecutionProvider("CoreML", {{"ModelFormat","MLProgram"},{"MLComputeUnits","ALL"}});
         opts.AddConfigEntry("session.disable_prepacking","1");
-        opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
+        opts.SetGraphOptimizationLevel(core == 5 ? GraphOptimizationLevel::ORT_ENABLE_EXTENDED : GraphOptimizationLevel::ORT_ENABLE_BASIC);
         // Byte planes let ZIP compress floating point weights without quantization.
         const std::string packed=std::string(path)+".planes";
         std::ifstream stream(packed,std::ios::binary | std::ios::ate);
