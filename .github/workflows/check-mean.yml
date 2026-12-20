@@ -1,0 +1,28 @@
+name: Inspect MeanVC2 40ms model interfaces
+on:
+  push:
+    branches: ['experiment/mean2-check']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip -q install onnxruntime
+          python -u - <<'PY'
+          import json, subprocess, hashlib, onnxruntime as ort
+          url='https://huggingface.co/'
+          repo='moonbox-dev/MeanVC2-ONNX'
+          def get(u):return subprocess.check_output(['curl','-fsSL','--retry','2',u])
+          info=json.loads(get(url+'api/models/'+repo))
+          print('REV',info['sha'])
+          for f in info['siblings']:
+              path=f['rfilename']
+              print('ITEM',path)
+              if path.startswith('int8/') and path.endswith('.onnx') and ('40' in path or '80ms' in path):
+                  data=get(url+repo+'/resolve/'+info['sha']+'/'+path)
+                  print('HASH',path,hashlib.sha256(data).hexdigest())
+                  s=ort.InferenceSession(data)
+                  for x in s.get_inputs()+s.get_outputs(): print('PORT',x.name,x.type,x.shape)
+          PY
