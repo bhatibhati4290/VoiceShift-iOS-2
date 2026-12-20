@@ -130,7 +130,7 @@ private final class LiveInput {
         defer { lock.unlock() }
         if failed { throw XError("Microphone resampling failed") }
         guard samples.count >= count else { return nil }
-        let skip = (samples.count-count)/step*step
+        let skip = samples.count >= 5*count ? (samples.count-count)/step*step : 0
         let start = end-Double(samples.count-skip)/16000
         let result = Array(samples[skip..<skip+count])
         samples.removeFirst(skip+count)
@@ -144,8 +144,8 @@ private final class LiveInput {
     @Published var busy = false
     @Published var status = "Choose your target voice"
     @Published var duration = 5
-    let variants=["Baseline · INT8 ×3","Standard · FP32 ×2","Detail · FP32 ×5","Short · 40 ms ×2"]
-    @Published var variant=1
+    let variants=["TVTSyn"]
+    @Published var variant=0
     @Published var language=0
     let prompts=["क्या आप कल ठीक पाँच बजे स्टेशन पहुँच सकते हैं?","Please text me the exact time before you leave.","Kal meeting ke baad mujhe text kar dena, please."]
     @Published var reference:[Float]?
@@ -155,7 +155,7 @@ private final class LiveInput {
     @Published var labels = [String]()
     @Published var ioInfo = ""
     @Published var phoneMic = true
-    private var model:MeanEngine?
+    private var model:TVTEngine?
     private var vector:[Float]?
     private var testRef = [Float](), conditioning = [Float]()
     private var srInfo=""
@@ -221,21 +221,19 @@ private final class LiveInput {
                     guard granted else {throw XError("Allow microphone access in Settings")}
                 }
                 guard generation==id else {return}
-                let job=Task.detached(priority:.userInitiated) { () throws -> ([Float],MeanEngine?,[[Float]]) in
-                    let voice=try cached ?? MeanEngine.embed(dir,Array(ref.prefix(80000)))
+                let job=Task.detached(priority:.userInitiated) { () throws -> ([Float],TVTEngine?,[[Float]]) in
+                    let voice=try cached ?? TVTEngine.embed(dir,Array(ref.prefix(80000)))
                     try Task.checkCancellation()
                     if monitor {
-                        let stream=try MeanEngine(dir,voice,mode)
+                        let stream=try TVTEngine(dir,voice,mode)
                         for i in 0..<4 { _ = try stream.step(Array(ref[i*stream.block..<(i+1)*stream.block])) }
                         stream.reset()
                         return (voice,stream,[])
                     }
                     guard let phrase else {throw XError("Choose a phrase")}
                     var clips=[phrase]
-                    for q in 0...3 {
-                        let runner=try MeanEngine(dir,voice,q)
-                        clips.append(try runner.convert(phrase))
-                    }
+                    let runner=try TVTEngine(dir,voice,0)
+                    clips.append(try runner.convert(phrase))
                     return (voice,nil,clips)
                 }
                 let answer=try await withTaskCancellationHandler(operation:{try await job.value},onCancel:{job.cancel()})
@@ -248,7 +246,7 @@ private final class LiveInput {
                 } else {
                     labels=["Source"]+variants
                     clips=answer.2
-                    status="Same phrase · both modes ready"
+                    status="Same phrase · original and conversion ready"
                     busy=false
                 }
             } catch {
@@ -287,7 +285,7 @@ private final class LiveInput {
             let label=variants[variant]
             let block=runner.block
             let budget=Double(block)/16000
-            let reserve=block==1280 ? 0.105:0.155
+            let reserve=0.10
             task=Task {
                 var frames=0,late=0,gaps=0,dropped=0
                 var total=0.0,worst=0.0,until=0.0,origin=0.0
@@ -337,7 +335,7 @@ private final class LiveInput {
                         }
                         let now=clock.systemUptime
                         if began && now>until+0.01 {gaps+=1;output.stop();began=false}
-                        // 100/120/120/240 ms synthesis bursts need initial playback reserve.
+
                         let playAt=began ? max(until,now):now+reserve
                         let delay=playAt-origin-Double(sent)/16000+session.outputLatency
                         output.scheduleBuffer(buf,completionHandler:nil)
@@ -523,7 +521,7 @@ struct ContentView: View {
                     Button(lab.labels[i],systemImage:"play.fill") { lab.listen(lab.clips[i],lab.labels[i]) }
                     Spacer()
                     Button("WAV") {
-                        filename = "MeanVC2-T2-" + lab.labels[i]
+                        filename = "TVTSyn-T1-" + lab.labels[i]
                         exportDoc = MonitorWAV(lab.clips[i])
                         exporting = true
                     }
@@ -556,20 +554,9 @@ struct ContentView: View {
                         Text(lab.referenceName).font(.caption)
                         Button("Listen to reference"){lab.listen(ref,"Reference")}
                     }
-                    Text("Choose 10–30 seconds of clean speech you have permission to use. The app selects up to 8 seconds and uses a shared INT8 speaker encoder.").font(.footnote)
+                    Text("Choose 10–30 seconds of clean speech you have permission to use. The app selects a clean 5-second window for the voice profile.").font(.footnote)
                 }.disabled(lab.busy)
-                Section("2   Live · headphones required") {
-                    if lab.lowPower {Text("Turn off Low Power Mode for consistent timing.").foregroundStyle(.orange)}
-                    Picker("Conversion",selection:$lab.variant){
-                        ForEach(lab.variants.indices,id:\.self){i in Text(lab.variants[i]).tag(i)}
-                    }
-                    Text("Standard follows the two-step live recipe. Detail tests more steps. Short uses an 80 ms input and 40 ms synthesis with an INT8 decoder model.").font(.caption)
-                    Toggle("Prefer iPhone microphone",isOn:$lab.phoneMic)
-                    Button("Prepare live voice",systemImage:"headphones"){lab.prepare(true)}.disabled(lab.reference == nil)
-                    Text("Start at low volume. Speak after starting the microphone. Stop to compare the first five seconds. Delay is an estimate including queued audio.").font(.footnote)
-                }.disabled(lab.busy)
-                if !lab.live && !lab.clips.isEmpty {comparisons}
-                Section("3   Same phrase comparison") {
+                Section("2   Same phrase comparison") {
                     Picker("Practice phrase",selection:$lab.language) {
                         Text("Hindi").tag(0)
                         Text("English").tag(1)
@@ -579,14 +566,22 @@ struct ContentView: View {
                     Button("Record 5 seconds",systemImage:"mic"){lab.record()}
                     Button("Import phrase · 5 seconds",systemImage:"folder"){target=false;picking=true}
                     if lab.source != nil {Text(lab.diagnostics).font(.caption)}
-                    Button("Compare all four modes"){lab.prepare(false)}.disabled(lab.source == nil || lab.reference == nil)
+                    Button("Convert with TVTSyn"){lab.prepare(false)}.disabled(lab.source == nil || lab.reference == nil)
+                }.disabled(lab.busy)
+                if !lab.live && !lab.clips.isEmpty {comparisons}
+                Section("3   Live · headphones required") {
+                    if lab.lowPower {Text("Turn off Low Power Mode for consistent timing.").foregroundStyle(.orange)}
+                    Text("Experimental · 100 ms blocks. Test the recorded phrase first.").font(.caption)
+                    Toggle("Prefer iPhone microphone",isOn:$lab.phoneMic)
+                    Button("Prepare live voice",systemImage:"headphones"){lab.prepare(true)}.disabled(lab.reference == nil)
+                    Text("Start at low volume. Speak after starting the microphone. Stop to compare the first five seconds. Delay is an estimate including queued audio.").font(.footnote)
                 }.disabled(lab.busy)
                 Section {
                     Button("Stop and clear audio",role:.destructive){lab.clear()}
                 } footer: {
-                    Text("On device · 16 kHz · 80 or 160 ms input blocks. Backgrounding clears recordings. ASLP MeanVC2 · kiarina and Moonbox ONNX · Microsoft UniSpeech speaker encoder. See bundled notices.")
+                    Text("On device · 16 kHz. Backgrounding clears recordings. TVTSyn by Quamer et al. · CC BY-NC 4.0 · SpeechBrain. For noncommercial tests with permission.")
                 }
-            }.navigationTitle("MeanVC2 Test 2")
+            }.navigationTitle("TVTSyn Test 1")
         }
         .fileExporter(isPresented:$exporting,document:exportDoc,contentType:.wav,defaultFilename:filename) { outcome in
             exportDoc = nil
