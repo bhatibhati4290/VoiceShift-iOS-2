@@ -29,11 +29,11 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: "c++17"
         HEADER_SEARCH_PATHS: "$(SRCROOT)/headers"
         OTHER_LDFLAGS: "$(inherited) -lc++"
-        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.meanvc2test2
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.tvtsyn1
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Convert your microphone locally for live headphone monitoring or offline previews."
-        INFOPLIST_KEY_CFBundleDisplayName: "MeanVC2 Test 2"
+        INFOPLIST_KEY_CFBundleDisplayName: "TVTSyn Test 1"
         TARGETED_DEVICE_FAMILY: "1"
         CURRENT_PROJECT_VERSION: 9
         MARKETING_VERSION: "0.9"
