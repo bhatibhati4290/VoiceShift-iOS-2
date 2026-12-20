@@ -1,0 +1,121 @@
+name: XVC4 original weights
+on:
+  push:
+    branches: [experiment/xvc-ios-4]
+    paths: ['.github/workflows/xvc4-weights.yml']
+permissions:
+  contents: read
+jobs:
+  weights:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install -q onnx
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          python -u - <<'PY'
+          import torch,onnx,json,subprocess,hashlib,collections
+          def fetch(url,path,sha):
+              subprocess.run(['curl','-fsSL','--retry','3',url,'-o',path],check=True)
+              with open(path,'rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==sha
+          fetch('https://huggingface.co/chenxie95/X-VC/resolve/9e54747d8c4d1ef544b903e2300a4ba040dcc126/xvc.pt','x.pt','1ba0ca3187d2a6753a1529db18c5490e5cb20c8874dc067b92935ff39cfed687')
+          x=torch.load('x.pt',map_location='cpu',weights_only=True,mmap=True)
+          def walk(d,p=''):
+              for k,v in d.items():
+                  if isinstance(v,dict):yield from walk(v,p+str(k)+'.')
+                  elif torch.is_tensor(v):yield p+str(k),v
+          t=dict(walk(x))
+          print('DATA keys',len(t),list(t)[:5],list(t)[-4:])
+          print('DATA groups',collections.Counter('.'.join(k.split('.')[:3]) for k in t).most_common(15))
+          import numpy as np,os
+          os.mkdir('out')
+          torch.set_num_threads(2)
+          state={k[10:]:v for k,v in t.items() if k.startswith('generator.')}
+          for k,a in list(state.items()):
+              if k.endswith('.parametrizations.weight.original0'):
+                  state[k.split('.parametrizations')[0]+'.weight']=torch._weight_norm(state[k[:-1]+'1'],a,0)
+          sums={}
+          for name,hashval in {"converter.onnx":"636a95d653b4b75a2007efc03f753cf7cb278364fc6e1442d5b076065dd14d3e","sac_decoder.onnx":"b66fe38f4298fd762b0414d513968d3cc97e55f4b2916db84e669c2e43563b9e","sac_encoder.onnx":"06ddc98b9d43b294b27b4ccfc43072257531c36d03f275e7103099cb563cedf5","semantic_tokenizer.onnx":"f615981a54172d4060da4255739c06e80b17d59ec879220c6a9834dff12b69c8","speaker_encoder.onnx":"13a1b5f83617b8ade46445317b4ad90e5a9f3c4238b1689b6c4a3c60444e6d34","flashsr.onnx":"e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"}.items():
+              if not name.startswith(('converter','sac')):continue
+              fetch('https://huggingface.co/JohnBlvck/FluffyVoices/resolve/5a88e1c317324f2cf34bfc047e17ef06350eef80/'+name,name,hashval)
+              g=onnx.load(name).graph
+              model=onnx.load(name)
+              g=model.graph
+              prefix='' if name.startswith('converter') else 'acoustic_'+name[4:-5]+'.'
+              nodes={i:n for n in g.node for i in n.input}
+              byname={a.name:onnx.numpy_helper.to_array(a).copy() for a in g.initializer}
+              alpha=[a.name for a in g.initializer if a.name.endswith('.alpha')]
+              rec=[n.input[0] for n in g.node if n.op_type=='Reciprocal']
+              errors=[]
+              used=set()
+              fpErr=fpEnergy=0.
+              for a in g.initializer:
+                  key=a.name
+                  v=byname[key]
+                  node=nodes[key]
+                  if key.startswith('semantic_encoder_codebook'):
+                      assert np.array_equal(v,state['semantic_encoder.encoder.codebook.weight'].numpy())
+                      continue
+                  if node.op_type=='Expand': continue
+                  if node.op_type=='Clip':
+                      w=state['acoustic_quantizer.codebook.weight'].numpy()
+                      assert np.allclose(np.linalg.norm(byname['acoustic_quantizer.codebook.weight'],axis=1,keepdims=True),v,atol=1e-5)
+                      q=np.linalg.norm(w,axis=1,keepdims=True)
+                  elif node.op_type=='Reciprocal':
+                      k=alpha[rec.index(key)]
+                      assert np.allclose(byname[k],v,atol=1e-6)
+                      q=state[prefix+k].numpy()+1e-9
+                  else:
+                      if key.startswith('onnx::'):
+                          parts=node.name.split('/')[1:-1]
+                          path=[]
+                          for part in parts:
+                              sub=part.split('.')
+                              if path and sub[0]==path[-1]:path.pop()
+                              if len(sub)>1 and path[-len(sub)+1:]==sub[:-1]:path=path[:-len(sub)+1]
+                              path+=sub
+                          key='.'.join(path)+'.weight'
+                          if node.op_type in ['Conv','ConvTranspose'] and len(node.input)>2:key=node.input[2][:-4]+'weight'
+                      k=prefix+key
+                      transpose=node.op_type=='MatMul'
+                      if k not in state and transpose:
+                          candidates=[]
+                          for cand,tensor in state.items():
+                              if tuple(tensor.shape)!=v.T.shape or cand in used or not cand.startswith(('semantic_adapter.','acoustic_converter.','acoustic_quantizer.')):continue
+                              z=tensor.numpy().T
+                              candidates.append((np.linalg.norm((z-v).ravel()[::79])/max(np.linalg.norm(v.ravel()[::79]),1e-8),cand))
+                          if candidates and min(candidates)[0]<0.45:k=min(candidates)[1]
+                      if k not in state:
+                          errors.append((a.name,k,node.name));continue
+                      assert k not in used,k
+                      used.add(k)
+                      q=state[k].float().numpy()
+                      if transpose:q=q.T
+                  assert q.shape==v.shape,(key,q.shape,v.shape)
+                  if q.size>10000:
+                      diff=np.linalg.norm(q-v)/max(np.linalg.norm(v),1e-9)
+                      if diff>0.5:errors.append((a.name,key,float(diff)))
+                  fpErr+=np.sum((q-q.astype('float16').astype('float32'))**2,dtype='float64')
+                  fpEnergy+=np.sum(q*q,dtype='float64')
+                  a.CopyFrom(onnx.numpy_helper.from_array(q,a.name))
+              print('DATA mapping',name,len(used),len(errors),errors[:6],'fp16 relative L2',np.sqrt(fpErr/fpEnergy))
+              if errors:continue
+              if prefix:
+                  shapes=[[1,1,38400],[1,1024,120]]
+                  if 'decoder' in name:shapes.reverse()
+                  for io,shape in zip([g.input[0],g.output[0]],shapes):
+                      for d,n in zip(io.type.tensor_type.shape.dim,shape):d.dim_value=n
+                  del g.value_info[:]
+                  model=onnx.shape_inference.infer_shapes(model)
+              onnx.checker.check_model(model)
+              onnx.save(model,'out/'+name)
+              with open('out/'+name,'rb') as f:sums[name]=hashlib.file_digest(f,'sha256').hexdigest()
+          print('DATA exported',sums)
+          assert len(sums)==3
+          json.dump(sums,open('out/original.json','w'))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OriginalXVC4
+          path: out
+          compression-level: 0
+          retention-days: 7
