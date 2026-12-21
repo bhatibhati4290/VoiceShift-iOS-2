@@ -14,7 +14,6 @@ targets:
     platform: iOS
     sources:
       - App.swift
-      - Hybrid.swift
       - Reference.swift
       - RVCEngine.swift
       - Bridge.cpp
@@ -30,11 +29,11 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: "c++17"
         HEADER_SEARCH_PATHS: "$(SRCROOT)/headers"
         OTHER_LDFLAGS: "$(inherited) -lc++"
-        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.hybrid1
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.hybrid2
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Convert your microphone locally for live headphone monitoring or offline previews."
-        INFOPLIST_KEY_CFBundleDisplayName: "Hybrid V1"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Convert your microphone locally for offline previews."
+        INFOPLIST_KEY_CFBundleDisplayName: "Hybrid V2"
         TARGETED_DEVICE_FAMILY: "1"
-        CURRENT_PROJECT_VERSION: 12
+        CURRENT_PROJECT_VERSION: 13
         MARKETING_VERSION: "1.1"

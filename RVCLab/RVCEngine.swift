@@ -1,55 +1,22 @@
 import Foundation
-struct XError: LocalizedError {
-    let reason:String
-    init(_ s:String){reason=s}
-    var errorDescription:String? {reason}
-}
-
-final class TVTEngine {
-    let block:Int
-    let handle: UnsafeMutableRawPointer
-    static func embed(_ dir:URL,_ x:[Float]) throws -> [Float] {
-        var error = [CChar](repeating:0,count:1024)
-        var result = [Float](repeating:0,count:704)
-        guard x.count == 80000, mean_embed(dir.path,x,Int32(x.count),&result,&error)==0,
-              result.allSatisfy({$0.isFinite}), result.contains(where:{abs($0)>0.00001}) else {
-            throw XError("Voice encoder · " + String(cString:error))
-        }
-        return result
+enum CompareVC {
+    static func level(_ x:[Float]) -> [Float] {
+        let peak=x.reduce(Float(0)){max($0,abs($1))}
+        let rms=sqrt(x.reduce(Float(0)){$0+$1*$1}/Float(max(1,x.count)))
+        let g=min(20,min(0.95/max(peak,0.00001),0.09/max(rms,0.00001)))
+        return x.map{$0*g}
     }
-    init(_ dir:URL,_ vector:[Float],_ mode:Int) throws {
-        var error = [CChar](repeating:0,count:1024)
-        guard vector.count == 704, let h = mean_create(dir.path,vector,Int32(mode),&error) else {
-            throw XError("Converter · " + String(cString:error))
+    static func process(_ dir:URL,_ ref:[Float],_ x:[Float],_ small:Bool)throws->[[Float]] {
+        var error=[CChar](repeating:0,count:1024)
+        var y=[Float](repeating:0,count:x.count),z=y
+        guard hybrid(dir.path,small ? 1:0,ref,Int32(ref.count),x,Int32(x.count),&y,&z,&error)==0 else {
+            throw NSError(domain:"Hybrid",code:1,userInfo:[NSLocalizedDescriptionKey:String(cString:error)])
         }
-        handle=h
-        block=1600
-    }
-    deinit { mean_close(handle) }
-    func reset(){mean_reset(handle)}
-    func step(_ x:[Float]) throws -> [Float] {
-        try Task.checkCancellation()
-        guard x.count==block else { throw XError("Incorrect block length") }
-        var buffer = [Float](repeating:0,count:block)
-        var error = [CChar](repeating:0,count:1024)
-        let n=mean_step(handle,x,&buffer,&error)
-        guard n>=0 else {throw XError(String(cString:error))}
-        return buffer.prefix(Int(n)).map { v in
-            let a=abs(v)
-            if a<=0.72 {return v}
-            let z=(a-0.72)/0.24
-            return (v<0 ? -1:1)*(0.72+0.24*z/(1+z))
+        for w in [y,z] {
+            guard w.allSatisfy({$0.isFinite}),w.contains(where:{abs($0)>0.0001}) else {
+                throw NSError(domain:"Hybrid",code:2,userInfo:[NSLocalizedDescriptionKey:"Output is silent or invalid."])
+            }
         }
-    }
-    func convert(_ x:[Float]) throws -> [Float] {
-        reset()
-        var out=[Float]()
-        let data=x+[Float](repeating:0,count:2*block)
-        for s in stride(from:0,through:data.count-block,by:block) {
-            out += try step(Array(data[s..<s+block]))
-            if out.count>=x.count {break}
-        }
-        guard out.count>=x.count else {throw XError("Incomplete stream")}
-        return Array(out.prefix(x.count))
+        return [level(y),level(z)]
     }
 }

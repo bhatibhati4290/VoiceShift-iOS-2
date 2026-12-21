@@ -1,8 +1,8 @@
-name: VoiceShift Hybrid V1
-run-name: VoiceShift Hybrid V1 on macOS 26
+name: VoiceShift Hybrid V2
+run-name: VoiceShift Hybrid V2 on macOS 26
 on:
   push:
-    branches: ['experiment/hybrid-v1']
+    branches: ['experiment/hybrid-v2-ios']
     paths:
       - '.github/workflows/xvc-offline.yml'
       - 'RVCLab/**'
@@ -38,7 +38,7 @@ jobs:
           cd RVCLab
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.hybrid1 CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.hybrid2 CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
@@ -50,30 +50,28 @@ jobs:
           lib="$PWD/ort/runtimes/osx-arm64/native"
           ln -sf libonnxruntime.dylib "$lib/libonnxruntime.1.dylib"
           clang++ -DMEAN_TEST -std=c++17 -O2 -Iheaders -c Bridge.cpp -o Bridge.o
-          swiftc -O -import-objc-header Bridge.h main.swift Hybrid.swift RVCEngine.swift Reference.swift Bridge.o -framework Accelerate -framework CoreML -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../RVCCheck
+          swiftc -O -import-objc-header Bridge.h main.swift RVCEngine.swift Bridge.o -framework Accelerate -framework CoreML -lc++ -L "$lib" -lonnxruntime -Xlinker -rpath -Xlinker "$lib" -o ../RVCCheck
           otool -L ../RVCCheck
       - uses: actions/download-artifact@v4
         with:
-          name: TVTModels
+          name: knn-vc-parity-models
           path: Models
-          run-id: 50654144073
+          run-id: 50755890639
           github-token: ${{ github.token }}
       - name: Verify native conversion twice and package
         run: |
           set -eu
           app=Payload/RVCLab.app
-          cp Models/weights/* "$app/"
-          echo "5cae8bb2aec55037a95136bad30fb3e2c9694738da96afed82f09f15a3b614aa  $app/tvtsyn_step_100ms.onnx" | shasum -a 256 -c -
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/PSI-TAMU/TVTSyn/9aa67c0272620caaf43170fe98ec48438e1624e0/docs/THIRD_PARTY_NOTICES.md -o "$app/TVTNotices.txt"
-          curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o "$app/Apache2.txt"
-          echo "TVTSyn by Waris Quamer, Mu-Ruei Tseng, Ghady Nasrallah and Ricardo Gutierrez-Osuna. CC BY-NC 4.0. https://github.com/PSI-TAMU/TVTSyn and https://huggingface.co/warisqr007/TVTSyn. Adapted for iOS with a native streaming loop. SpeechBrain x-vector and ECAPA speaker models adapted to joint fixed-length ONNX, Apache 2.0. See TVTNotices.txt and sources.json." > "$app/Attribution.txt"
-          test -s "$app/TVT-LICENSE"
+          cp Models/*.onnx "$app/"
+          curl --retry 3 -fsSL https://raw.githubusercontent.com/bshall/knn-vc/master/LICENSE -o "$app/knn-license.txt"
+          curl --retry 3 -fsSL https://raw.githubusercontent.com/microsoft/UniSpeech/main/LICENSE -o "$app/wavlm-license.txt"
+          echo "kNN-VC by Baas, van Niekerk and Kamper. https://github.com/bshall/knn-vc v0.1. Microsoft WavLM. Converted to ONNX with layer six and prematched HiFi-GAN. Compact uses dynamic MatMul quantization." > "$app/Attribution.txt"
           ./RVCCheck "$PWD/$app"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.hybrid1
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.hybrid2
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
-          file=VoiceShift-Hybrid-V1-unsigned.ipa
+          file=VoiceShift-Hybrid-V2-unsigned.ipa
           zip -qr -6 "$file" Payload
           unzip -tq "$file"
           echo "SIZE $(stat -f %z "$file")"
@@ -82,6 +80,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          file=VoiceShift-Hybrid-V1-unsigned.ipa
-          gh release create "hybrid-v1-$GITHUB_RUN_ID" "$file" --target "$GITHUB_SHA" --prerelease --title "VoiceShift Hybrid V1" --notes "Unsigned noncommercial hybrid prototype. Both modes may reveal source voice. TVTSyn by Quamer et al. CC BY-NC 4.0. Use only with consent. Source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA SHA256 $(shasum -a 256 "$file")"
-          gh release view "hybrid-v1-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
+          file=VoiceShift-Hybrid-V2-unsigned.ipa
+          gh release create "hybrid-v2-ios-$GITHUB_RUN_ID" "$file" --target "$GITHUB_SHA" --prerelease --title "VoiceShift Hybrid V2" --notes "Unsigned offline comparison. kNN-VC by Baas et al and Microsoft WavLM. Use only with consent. Source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA SHA256 $(shasum -a 256 "$file")"
+          gh release view "hybrid-v2-ios-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
