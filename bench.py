@@ -72,21 +72,74 @@ except Exception as e:
 t=time.perf_counter()
 ref=encode(target);bank=norm(ref)
 report('target',len(target)/16000,ref.shape,time.perf_counter()-t)
-pairs=[]
-for label,x in [('en',en),('hi',hi),('mix',mix)]:
-    t=time.perf_counter()
-    y=convert(x)
-    assert np.isfinite(y).all() and y.std()>1e-6
-    report(label,'seconds',len(x)/16000,len(y)/16000,'rtf',(time.perf_counter()-t)*16000/len(x),'rms',y.std())
-    pairs.append((label,x,y))
-for n in [3200,8000,16000]:
-    times=[]
-    for i in range(12):
-        t=time.perf_counter();y=convert(hi[i*1600:i*1600+n]);times.append(time.perf_counter()-t)
-    report('window',n/16,'output',len(y)/16,'ms mean/max',np.mean(times)*1000,max(times)*1000)
+
+import io, re, pyarrow.parquet as pq, traceback
+from rapidfuzz.distance import Levenshtein
+# Public evaluation only. CoSHE by Soket Labs, Trelis CoSHE-500 CC BY-NC 4.0.
+# No evaluation samples used in training or uploaded.
+def samples(repo,count):
+    url='https://huggingface.co/datasets/'+repo
+    files=requests.get('https://huggingface.co/api/datasets/'+repo,timeout=20).json()['siblings']
+    paths=[f['rfilename'] for f in files if f['rfilename'].endswith('.parquet')]
+    report(repo,paths[:2])
+    path=get(url+'/resolve/main/'+paths[0],'ds.parquet')
+    rows=next(pq.ParquetFile(path).iter_batches(batch_size=count)).to_pylist()
+    for row in rows:
+        audio=next(v for v in row.values() if isinstance(v,dict) and v.get('bytes'))
+        x,sr=sf.read(io.BytesIO(audio['bytes']),dtype='float32')
+        if x.ndim>1:x=x.mean(1)
+        x=resample_poly(x,16000,sr).astype('f')
+        txt=max((s for s in row.values() if isinstance(s,str) and re.search('[ऀ-ॿ]',s)),key=len,default='')
+        if txt:yield x,txt
+def project(q):
+    idx=np.argpartition(-(norm(q)@bank.T),3,axis=1)[:,:4]
+    return ref[idx].mean(1)
+def session(path):
+    o=ort.SessionOptions();o.intra_op_num_threads=2
+    return ort.InferenceSession(path,o,providers=['CPUExecutionProvider'])
+def infer(s,x):return s.run(None,{s.get_inputs()[0].name:x[None].astype('f')})[0].squeeze()
+def corr(a,b):return round(float(np.corrcoef(a.ravel(),b.ravel())[0,1]),5)
+q=encode(en);h=project(q)
+decoder=None
+try:
+    torch.onnx.export(voc,torch.from_numpy(h[None]),'fixed.onnx',input_names=['frames'],output_names=['audio'],dynamic_axes={'frames':{1:'n'},'audio':{2:'t'}},opset_version=17)
+    d=session('fixed.onnx')
+    for n in (9,24,49,len(h)):
+        with torch.no_grad():base=voc(torch.from_numpy(h[None,:n])).numpy().ravel()
+        out=infer(d,h[:n])
+        report('decoder',n,len(out),corr(base,out),os.path.getsize('fixed.onnx'))
+        assert len(out)==320*n and corr(base,out)>.999
+    decoder=d
+except Exception:traceback.print_exc()
+try:
+    quant=model('wavlm_layer6_q8.onnx')
+    for tag,x in [('en',en),('hi',hi)]:
+        z=encode(x)
+        for name,u in [('raw',x),('normalized',(x-x.mean())/x.std())]:
+            approx=infer(quant,u)
+            report('encoder',tag,name,z.shape,approx.shape,corr(z,approx),corr(project(z),project(approx)))
+except Exception:traceback.print_exc()
+def decode(h):
+    if decoder:return infer(decoder,h)
+    with torch.no_grad():return voc(torch.from_numpy(h[None])).numpy().ravel()
 from faster_whisper import WhisperModel
 asr=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=3)
-for label,x,y in pairs:
-    for mode,z in [('source',x),('converted',y)]:
-        seg,_=asr.transcribe(z.astype('f')/(np.max(abs(z))+1e-6),language='en' if label=='en' else 'hi',beam_size=2,condition_on_previous_text=False,temperature=0)
-        report(label,mode,' '.join(a.text for a in seg))
+def words(txt):return re.sub('[^a-z0-9ऀ-ॣ०-ॿ ]',' ',txt.lower()).split()
+def score(x,txt,lang='hi'):
+    seg,_=asr.transcribe(x.astype('f')/(np.max(abs(x))+1e-6),language=lang,beam_size=2,condition_on_previous_text=False,temperature=0,max_new_tokens=150)
+    return Levenshtein.distance(words(txt),words(' '.join(a.text for a in seg)))
+for ds in ['Trelis/CoSHE-500','ai4bharat/Lahaja','google/fleurs']:
+    try:
+        if ds=='google/fleurs':continue
+        totals=np.zeros(4,dtype=int)
+        for i,(x,txt) in enumerate(samples(ds,3)):
+            t=time.perf_counter()
+            z=encode(x)
+            y=decode(project(z))
+            rtf=(time.perf_counter()-t)*16000/len(x)
+            control=decode(z)
+            stats=[len(words(txt)),score(x,txt),score(control,txt),score(y,txt)]
+            report(ds,i,round(rtf,3),stats)
+            totals+=stats
+        report('TOTAL words/source/self/converted',ds,totals)
+    except Exception:traceback.print_exc()
