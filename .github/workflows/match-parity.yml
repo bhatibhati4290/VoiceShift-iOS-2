@@ -26,7 +26,7 @@ jobs:
           sudo apt-get install -y libopenblas-dev espeak-ng
           mkdir Accelerate
           echo '#include <cblas.h>' > Accelerate/Accelerate.h
-          for h in onnxruntime_cxx_api.h onnxruntime_c_api.h onnxruntime_float16.h onnxruntime_cxx_inline.h onnxruntime_ep_c_api.h; do
+          for h in onnxruntime_error_code.h onnxruntime_cxx_api.h onnxruntime_c_api.h onnxruntime_float16.h onnxruntime_cxx_inline.h onnxruntime_ep_c_api.h; do
             curl -fsSL --retry 3 "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.0/include/onnxruntime/core/session/$h" -o "$h"
           done
           lib=$(python -c 'import onnxruntime,os;print(os.path.dirname(onnxruntime.__file__)+"/capi")')
