@@ -18,7 +18,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y espeak-ng
           pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
-          pip install -q onnx pyarrow rapidfuzz einops librosa tqdm onnxruntime requests soundfile numpy scipy huggingface_hub faster-whisper
+          pip install -q transformers==4.53.3 onnx pyarrow rapidfuzz einops librosa tqdm onnxruntime requests soundfile numpy scipy huggingface_hub faster-whisper
           wait $pid
           git clone --depth 1 https://github.com/bshall/knn-vc.git official
           git -C official rev-parse HEAD

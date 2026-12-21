@@ -99,47 +99,84 @@ def session(path):
     return ort.InferenceSession(path,o,providers=['CPUExecutionProvider'])
 def infer(s,x):return s.run(None,{s.get_inputs()[0].name:x[None].astype('f')})[0].squeeze()
 def corr(a,b):return round(float(np.corrcoef(a.ravel(),b.ravel())[0,1]),5)
-q=encode(en);h=project(q)
 decoder=None
-try:
-    torch.onnx.export(voc,torch.from_numpy(h[None]),'fixed.onnx',input_names=['frames'],output_names=['audio'],dynamic_axes={'frames':{1:'n'},'audio':{2:'t'}},opset_version=17)
-    d=session('fixed.onnx')
-    for n in (9,24,49,len(h)):
-        with torch.no_grad():base=voc(torch.from_numpy(h[None,:n])).numpy().ravel()
-        out=infer(d,h[:n])
-        report('decoder',n,len(out),corr(base,out),os.path.getsize('fixed.onnx'))
-        assert len(out)==320*n and corr(base,out)>.999
-    decoder=d
-except Exception:traceback.print_exc()
-try:
-    quant=model('wavlm_layer6_q8.onnx')
-    for tag,x in [('en',en),('hi',hi)]:
-        z=encode(x)
-        for name,u in [('raw',x),('normalized',(x-x.mean())/x.std())]:
-            approx=infer(quant,u)
-            report('encoder',tag,name,z.shape,approx.shape,corr(z,approx),corr(project(z),project(approx)))
-except Exception:traceback.print_exc()
 def decode(h):
-    if decoder:return infer(decoder,h)
     with torch.no_grad():return voc(torch.from_numpy(h[None])).numpy().ravel()
+# Tiny causal student trained only on generated speech. Held-out signals never train it.
+import torch.nn as nn
+torch.manual_seed(7)
+def front(x):
+    w=torch.from_numpy(x).unfold(0,400,320)
+    return (torch.fft.rfft(w*torch.hann_window(400)).abs()*10).log1p()
+class Student(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.pre=nn.Sequential(nn.Linear(201,128),nn.GELU())
+        self.rnn=nn.GRU(128,128,batch_first=True)
+        self.post=nn.Linear(128,1024)
+    def forward(self,x):
+        return self.post(self.rnn(self.pre(x))[0])
+student=Student()
+optim=torch.optim.AdamW(student.parameters(),lr=.003)
+train=[]
+for lang,phrase in [('hi','आज सुबह पार्क में जाकर मैंने देखा कि चार बच्चे खेल रहे थे। घर चलो और खाना खाओ। समय पर वापस आना।'),('en-us','The brown dog ran down the road to see the farmer. Take some music along when you walk through the garden. We need to leave in the morning.')]:
+    for variant in ['','+f2','+m3']:
+        x=speak(lang+variant,phrase)
+        train.append((front(x),torch.from_numpy(encode(x))))
+def similarity(a,b):return nn.functional.cosine_similarity(a,b).mean()
+def check():
+    with torch.no_grad():
+        return [round(similarity(student(front(x)),torch.from_numpy(encode(x))).item(),3) for x in [en,hi,mix]]
+initial=check()
+for epoch in range(12):
+    for x,y in train:
+        loss=1-similarity(student(x),y)
+        optim.zero_grad();loss.backward();optim.step()
+report('student parameters / cosine before after',sum(p.numel() for p in student.parameters()),initial,check())
+mean=torch.cat([y for _,y in train]).mean(0)
+def predict(x):
+    with torch.no_grad():return student(front(x)).numpy()
+def neighbors(q,b):return np.argpartition(-(norm(q)@b.T),3,axis=1)[:,:4]
+def retrieve(q,b,v):return v[neighbors(q,b)].mean(1)
+def overlap(x):
+    a=neighbors(encode(x),bank);b=neighbors(predict(x),bank)
+    return round(np.mean([len(set(i)&set(j))/4 for i,j in zip(a,b)]),3)
+report('student neighbor agreement',overlap(en),overlap(hi),overlap(mix))
+torch.save(student.state_dict(),'student.pt')
+multi=None
+try:
+    from transformers import AutoModel
+    m=AutoModel.from_pretrained('utter-project/mHuBERT-147').eval()
+    @torch.inference_mode()
+    def feat(x):
+        u=torch.from_numpy(x)
+        return m(((u-u.mean())/(u.std()+1e-6))[None],output_hidden_states=True).hidden_states[9][0].numpy()
+    mb=norm(feat(target))
+    assert len(mb)==len(ref)
+    def multilingual(x):
+        return retrieve(feat(x),mb,ref)
+    multi=multilingual
+    report('multilingual bank',mb.shape)
+except Exception:traceback.print_exc()
+
 from faster_whisper import WhisperModel
 asr=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=3)
 def words(txt):return re.sub('[^a-z0-9ऀ-ॣ०-ॿ ]',' ',txt.lower()).split()
 def score(x,txt,lang='hi'):
     seg,_=asr.transcribe(x.astype('f')/(np.max(abs(x))+1e-6),language=lang,beam_size=2,condition_on_previous_text=False,temperature=0,max_new_tokens=150)
     return Levenshtein.distance(words(txt),words(' '.join(a.text for a in seg)))
-for ds in ['Trelis/CoSHE-500','ai4bharat/Lahaja','google/fleurs']:
+for ds in ['Trelis/CoSHE-500','dhruvkys/hi-asr-1k']:
     try:
-        if ds=='google/fleurs':continue
-        totals=np.zeros(4,dtype=int)
+        
+        totals=np.zeros(6,dtype=int)
         for i,(x,txt) in enumerate(samples(ds,3)):
             t=time.perf_counter()
             z=encode(x)
             y=decode(project(z))
             rtf=(time.perf_counter()-t)*16000/len(x)
             control=decode(z)
-            stats=[len(words(txt)),score(x,txt),score(control,txt),score(y,txt)]
+            stats=[len(words(txt)),score(x,txt),score(control,txt),score(y,txt),score(decode(multi(x)),txt) if multi else -1,score(decode(project(predict(x))),txt)]
             report(ds,i,round(rtf,3),stats)
             totals+=stats
-        report('TOTAL words/source/self/converted',ds,totals)
+        report('TOTAL words/source/self/converted/multi/student',ds,totals)
     except Exception:traceback.print_exc()
