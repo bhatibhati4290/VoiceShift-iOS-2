@@ -1,0 +1,61 @@
+name: Native matching parity
+on:
+  push:
+    branches: [experiment/hybrid-v2-ios]
+    paths: ['.github/workflows/match-parity.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: knn-vc-parity-models
+          path: models
+          run-id: 50755890639
+          github-token: ${{ github.token }}
+      - run: |
+          set -eu
+          pip install -q numpy onnxruntime==1.28.0
+          sudo apt-get update -qq
+          sudo apt-get install -y libopenblas-dev espeak-ng
+          mkdir Accelerate
+          echo '#include <cblas.h>' > Accelerate/Accelerate.h
+          for h in onnxruntime_cxx_api.h onnxruntime_c_api.h onnxruntime_float16.h onnxruntime_cxx_inline.h onnxruntime_ep_c_api.h; do
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.0/include/onnxruntime/core/session/$h" -o "$h"
+          done
+          lib=$(python -c 'import onnxruntime,os;print(os.path.dirname(onnxruntime.__file__)+"/capi")')
+          ln -s "$lib"/libonnxruntime.so.1.* libonnxruntime.so.1
+          g++ -I. -std=c++17 -O2 -shared -fPIC RVCLab/Bridge.cpp -lopenblas -L. -l:libonnxruntime.so.1 -o test.so
+          LD_LIBRARY_PATH="$PWD:$lib" OPENBLAS_NUM_THREADS=2 python -u - <<'PY'
+          import ctypes as c,numpy as np,onnxruntime as ort
+          native=c.CDLL('./test.so').hybrid
+          ptr=lambda x:c.c_void_p(x.ctypes.data)
+          rand=np.random.default_rng(54)
+          ref=rand.normal(0,.04,400000).astype('f')
+          x=rand.normal(0,.05,80000).astype('f')
+          def run(m,u):return m.run(None,{m.get_inputs()[0].name:u[None]})[0].squeeze()
+          def unit(a):return a/(np.linalg.norm(a,axis=1,keepdims=True)+1e-7)
+          for i,name in enumerate(['layer6','small']):
+              y=np.zeros_like(x);z=y.copy();err=c.create_string_buffer(1024)
+              assert native(b'models',i,ptr(ref),len(ref),ptr(x),len(x),ptr(y),ptr(z),err)==0,err.value
+              opts=ort.SessionOptions()
+              opts.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+              opts.intra_op_num_threads=2
+              enc=ort.InferenceSession('models/'+name+'.onnx',opts)
+              encode=lambda u:run(enc,np.pad(u,(0,320)))
+              q=encode(x);bank=np.concatenate([encode(b) for b in np.split(ref,5)])
+              idx=np.argsort(-(unit(q)@unit(bank).T),axis=1)[:,:4]
+              dec=ort.InferenceSession('models/fixed.onnx',opts)
+              for inp,out in [(bank[idx].mean(axis=1),y),(q,z)]:
+                  expected=run(dec,inp)
+                  score=np.corrcoef(out,expected)[0,1]
+                  print('RESULT',name,len(out),score)
+                  assert len(out)==80000 and score>.99
+              del enc,dec
+          PY
