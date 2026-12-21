@@ -54,21 +54,13 @@ def read(name):
 en=speak('en-us','Please send me a text after the meeting. I will write you a letter tomorrow.')
 hi=speak('hi','हम बोल नहीं पाते हम लिख के बता देंगे हम टेक्स्ट पे लिख देंगे हम लव लेटर लिख देंगे')
 mix=speak('hi','कल मीटिंग के बाद मुझे टेक्स्ट कर देना प्लीज। मेरी आवाज आ रही है क्या')
-try:
-    import soundfile as sf
-    path='clean.tgz'
-    import tarfile,io
-    with tarfile.open(path) as tf:
-        clips=[]
-        for item in tf:
-            if item.name.endswith('.flac'):
-                clips.append(sf.read(io.BytesIO(tf.extractfile(item).read()),dtype='float32')[0])
-                if sum(map(len,clips))>=400000:break
-    target=np.concatenate(clips)[:400000]
-    report('LibriSpeech',item.name)
-except Exception as e:
-    report('synthetic reference',str(e))
-    target=np.tile(speak('en+f3','When the weather is warm we like to visit our friends and talk about music and travel. Please bring a glass of water to the table.'),4)[:400000]
+import soundfile as sf, io, pyarrow.parquet as pq
+path=get('https://huggingface.co/datasets/hf-internal-testing/librispeech_asr_dummy/resolve/main/clean/validation-00000-of-00001.parquet','lib.parquet')
+rows=pq.read_table(path).to_pylist()
+clips=[sf.read(io.BytesIO(r['audio']['bytes']),dtype='float32')[0] for r in rows if r['speaker_id']==rows[0]['speaker_id']]
+target=np.concatenate(clips)[:400000]
+assert len(target)==400000
+report('LibriSpeech speaker',rows[0]['speaker_id'])
 t=time.perf_counter()
 ref=encode(target);bank=norm(ref)
 report('target',len(target)/16000,ref.shape,time.perf_counter()-t)
@@ -80,9 +72,9 @@ from rapidfuzz.distance import Levenshtein
 def samples(repo,count):
     url='https://huggingface.co/datasets/'+repo
     files=requests.get('https://huggingface.co/api/datasets/'+repo,timeout=20).json()['siblings']
-    paths=[f['rfilename'] for f in files if f['rfilename'].endswith('.parquet')]
+    paths=['hi_in/test-00000-of-00001.parquet'] if repo=='google/fleurs' else [f['rfilename'] for f in files if f['rfilename'].endswith('.parquet')]
     report(repo,paths[:2])
-    path=get(url+'/resolve/main/'+paths[0],'ds.parquet')
+    path=get(url+('/resolve/fdd74f7cdf01fc7641ab3072b6a38d364b3667f6/' if repo=='google/fleurs' else '/resolve/main/')+paths[0],'ds.parquet')
     rows=next(pq.ParquetFile(path).iter_batches(batch_size=count)).to_pylist()
     for row in rows:
         audio=next(v for v in row.values() if isinstance(v,dict) and v.get('bytes'))
@@ -164,18 +156,19 @@ asr=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=3)
 def words(txt):return re.sub('[^a-z0-9ऀ-ॣ०-ॿ ]',' ',txt.lower()).split()
 def score(x,txt,lang='hi'):
     seg,_=asr.transcribe(x.astype('f')/(np.max(abs(x))+1e-6),language=lang,beam_size=2,condition_on_previous_text=False,temperature=0,max_new_tokens=150)
-    return Levenshtein.distance(words(txt),words(' '.join(a.text for a in seg)))
-for ds in ['Trelis/CoSHE-500','dhruvkys/hi-asr-1k']:
+    return words(' '.join(a.text for a in seg))
+for ds in ['google/fleurs','Trelis/CoSHE-500']:
     try:
         
-        totals=np.zeros(6,dtype=int)
-        for i,(x,txt) in enumerate(samples(ds,3)):
+        totals=np.zeros(10,dtype=int)
+        for i,(x,txt) in enumerate(samples(ds,5)):
             t=time.perf_counter()
             z=encode(x)
             y=decode(project(z))
             rtf=(time.perf_counter()-t)*16000/len(x)
             control=decode(z)
-            stats=[len(words(txt)),score(x,txt),score(control,txt),score(y,txt),score(decode(multi(x)),txt) if multi else -1,score(decode(project(predict(x))),txt)]
+            hypothesis=[score(v,txt) for v in [x,control,y,decode(multi(x)),decode(project(predict(x)))]]
+            stats=[len(words(txt))]+[Levenshtein.distance(words(txt),a) for a in hypothesis]+[len(hypothesis[0])]+[Levenshtein.distance(hypothesis[0],a) for a in hypothesis[1:4]]
             report(ds,i,round(rtf,3),stats)
             totals+=stats
         report('TOTAL words/source/self/converted/multi/student',ds,totals)
