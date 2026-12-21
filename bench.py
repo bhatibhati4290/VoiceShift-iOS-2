@@ -18,22 +18,35 @@ def model(name):
     s=ort.InferenceSession(path,opts,providers=['CPUExecutionProvider'])
     report(name,hashlib.sha256(open(path,'rb').read()).hexdigest(),[(v.name,v.shape) for v in s.get_inputs()+s.get_outputs()])
     return s
-enc=model('wavlm_layer6_q8.onnx')
-voc=model('hifigan_knnvc.onnx')
-def run(s,x):
-    inp=s.get_inputs()[0]
-    return s.run(None,{inp.name:np.ascontiguousarray(x,dtype='f')})[0].squeeze()
+import torch,sys
+torch.set_num_threads(2)
+sys.path.insert(0,'official')
+from hifigan.models import Generator
+from hifigan.utils import AttrDict
+from wavlm.WavLM import WavLM,WavLMConfig
+import json
+def checkpoint(name):
+    return torch.load(get('https://github.com/bshall/knn-vc/releases/download/v0.1/'+name,name),map_location='cpu',weights_only=True)
+cfg=AttrDict(json.load(open('official/hifigan/config_v1_wavlm.json')))
+voc=Generator(cfg)
+voc.load_state_dict(checkpoint('prematch_g_02500000.pt')['generator'])
+voc.eval()
+voc.remove_weight_norm()
+ck=checkpoint('WavLM-Large.pt')
+enc=WavLM(WavLMConfig(ck['cfg']))
+enc.load_state_dict(ck['model'])
+del ck
+enc.eval()
+@torch.inference_mode()
 def encode(x):
-    x=(x-x.mean())/(x.std()+1e-6)
-    z=run(enc,x.reshape([1]*(len(enc.get_inputs()[0].shape)-1)+[-1]))
-    return z if z.shape[-1]==1024 else z.T
+    return enc.extract_features(torch.from_numpy(x[None]),output_layer=6,ret_layer_results=False)[0][0].numpy()
 def norm(x):return x/(np.linalg.norm(x,axis=1,keepdims=True)+1e-7)
 def convert(x):
     q=encode(x)
     idx=np.argpartition(-(norm(q)@bank.T),3,axis=1)[:,:4]
     h=ref[idx].mean(1)
-    if voc.get_inputs()[0].shape[1]==1024:h=h.T
-    return run(voc,h[None])
+    with torch.inference_mode():
+        return voc(torch.from_numpy(h[None])).squeeze().numpy()
 def read(name):
     path=get('https://raw.githubusercontent.com/bshall/knn-vc/master/egs/'+name+'.wav',name+'.wav')
     sr,x=wavfile.read(path)
@@ -43,7 +56,7 @@ hi=speak('hi','हम बोल नहीं पाते हम लिख क�
 mix=speak('hi','कल मीटिंग के बाद मुझे टेक्स्ट कर देना प्लीज। मेरी आवाज आ रही है क्या')
 try:
     import soundfile as sf
-    path=get('https://www.openslr.org/resources/12/test-clean.tar.gz','clean.tgz')
+    path='clean.tgz'
     import tarfile,io
     with tarfile.open(path) as tf:
         clips=[]
@@ -75,5 +88,5 @@ from faster_whisper import WhisperModel
 asr=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=3)
 for label,x,y in pairs:
     for mode,z in [('source',x),('converted',y)]:
-        seg,_=asr.transcribe(z.astype('f')/(np.max(abs(z))+1e-6),language='en' if label=='en' else 'hi',beam_size=3)
+        seg,_=asr.transcribe(z.astype('f')/(np.max(abs(z))+1e-6),language='en' if label=='en' else 'hi',beam_size=2,condition_on_previous_text=False,temperature=0)
         report(label,mode,' '.join(a.text for a in seg))
