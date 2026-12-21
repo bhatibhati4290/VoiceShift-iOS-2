@@ -1,0 +1,19 @@
+name: Hybrid V2 research
+on:
+  push:
+    branches: [experiment/hybrid-v2-bench]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng
+          pip install -q onnxruntime requests soundfile numpy scipy huggingface_hub faster-whisper
+      - run: OPENBLAS_NUM_THREADS=1 HF_HUB_DISABLE_XET=1 python -u bench.py
