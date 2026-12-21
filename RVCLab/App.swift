@@ -107,10 +107,15 @@ private enum ProbeError: Error { case capture, invalidAudio }
     private var generation=UUID()
     private var route=""
     private let duration=5
-    func load(_ url:URL, target:Bool) {
+    func load(_ url:URL, target:Bool,append:Bool) {
         do {
             let values=try VoiceProfile.fromFile(url,phrase:!target)
-            if target {reference=values;referenceName=url.lastPathComponent}
+            if target {
+                if append,let old=reference {
+                    guard old.count+values.count<=1440000 else {status="Combined reference exceeds 90 seconds.";return}
+                    reference=old+values;referenceName+=" + "+url.lastPathComponent
+                } else {reference=values;referenceName=url.lastPathComponent}
+            }
             else {source=values;diagnostics=url.lastPathComponent}
             timing="";clips=[];labels=[];status="Ready"
         }catch{status=error.localizedDescription}
@@ -130,7 +135,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
                         try CompareVC.process(path,ref,x,small)
                     }.value
                     timing+=String(format:"%@ %.2f s  ",title,ProcessInfo.processInfo.systemUptime-t)
-                    clips+=pair;labels+=[title+" converted",title+" reconstruction"]
+                    clips+=pair;labels+=[title+" · V2",title+" · Context",title+" · Adaptive",title+" · Rebuild"]
                 }
                 status="Comparison ready"
             }catch{status=error.localizedDescription}
@@ -202,7 +207,7 @@ private enum ProbeError: Error { case capture, invalidAudio }
     func listen(_ samples:[Float]?, _ label:String) {
         guard !busy, let samples else { return }
         status = label
-        startPlayback(Array(samples.prefix(480000)))
+        startPlayback(Array(samples.prefix(1440000)))
     }
     private func startPlayback(_ preview: [Float], rate:Double = 16000) {
         guard !preview.isEmpty,
@@ -261,6 +266,7 @@ private struct MonitorWAV: FileDocument {
 struct ContentView:View {
     @StateObject private var lab=Lab()
     @State private var target=false
+    @State private var adding=false
     @State private var picking=false
     @State private var exporting=false
     @State private var doc:MonitorWAV?
@@ -276,14 +282,16 @@ struct ContentView:View {
                 }.padding(.horizontal)
                 Form {
                     Section("1   Target voice") {
-                        Button("Import reference"){target=true;picking=true}
+                        Button("Import reference"){target=true;adding=false;picking=true}
                         if let ref=lab.reference {
                             Text(lab.referenceName+" · "+String(format:"%.1f s",Double(ref.count)/16000)).font(.caption)
+                            Button("Add same speaker sample"){target=true;adding=true;picking=true}
+                            Text("10–30 s per file · up to 90 s total. Use different phrases from the same consenting speaker.").font(.caption)
                             Button("Play reference"){lab.listen(ref,"Reference")}
                         } else {Text("Choose 10–30 seconds of clear speech from one consenting speaker.").font(.caption)}
                     }
                     Section("2   Same five seconds") {
-                        Button("Import phrase"){target=false;picking=true}
+                        Button("Import phrase"){target=false;adding=false;picking=true}
                         Button("Record 5 seconds"){lab.record()}
                         if let x=lab.source {
                             Text(lab.diagnostics).font(.caption)
@@ -292,15 +300,11 @@ struct ContentView:View {
                     }
                     Section("3   Offline comparison") {
                         Group {
-                            Button("Compare both"){lab.compare([false,true])}.font(.headline)
-                            HStack {
-                                Button("Full only"){lab.compare([false])}
-                                Spacer()
-                                Button("Compact only"){lab.compare([true])}
-                            }.buttonStyle(.borderless)
+                            Button("Compare · Full"){lab.compare([false])}.font(.headline)
+                            Button("Compare · Compact"){lab.compare([true])}
                         }.disabled(lab.source==nil || lab.reference==nil)
                         if !lab.timing.isEmpty {Text(lab.timing).font(.caption.monospacedDigit())}
-                        Text("Reconstruction keeps the source speaker. Compare it with converted speech to check missing words. Playback levels are adjusted.").font(.caption)
+                        Text("V2 uses four matches. Context compares nearby sounds with eight matches. Adaptive restores more of your voice on weak matches and sharp consonants. Rebuild keeps your voice as a control.").font(.caption)
                     }
                     if !lab.clips.isEmpty {
                         Section("Listen and export") {
@@ -315,11 +319,11 @@ struct ContentView:View {
                     }
                     Text("On-device kNN-VC · WavLM + HiFi-GAN. Audio may retain your original voice.").font(.caption)
                 }.disabled(lab.busy)
-            }.navigationTitle("VoiceShift Hybrid V2").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle("VoiceShift Hybrid V3").navigationBarTitleDisplayMode(.inline)
         }
         .sheet(isPresented:$picking){ReferencePicker{url in
             picking=false
-            if let url {lab.load(url,target:target)}
+            if let url {lab.load(url,target:target,append:adding)}
         }}
         .fileExporter(isPresented:$exporting,document:doc,contentType:.wav,defaultFilename:filename){result in
             if case .failure(let e)=result {lab.status=e.localizedDescription}

@@ -1,8 +1,8 @@
-name: VoiceShift Hybrid V2
-run-name: VoiceShift Hybrid V2 on macOS 26 Intel
+name: VoiceShift Hybrid V3
+run-name: VoiceShift Hybrid V3 on macOS 26 Intel
 on:
   push:
-    branches: ['experiment/hybrid-v2-ios']
+    branches: ['experiment/hybrid-v3-ios']
     paths:
       - '.github/workflows/xvc-offline.yml'
       - 'RVCLab/**'
@@ -10,7 +10,84 @@ permissions:
   contents: write
   actions: read
 jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: knn-vc-parity-models
+          path: models
+          run-id: 50755890639
+          github-token: ${{ github.token }}
+      - run: |
+          set -eu
+          pip install -q numpy soundfile pyarrow faster-whisper onnxruntime==1.28.0
+          sudo apt-get update -qq
+          sudo apt-get install -y libopenblas-dev espeak-ng
+          mkdir Accelerate
+          echo '#include <cblas.h>' > Accelerate/Accelerate.h
+          for h in onnxruntime_error_code.h onnxruntime_cxx_api.h onnxruntime_c_api.h onnxruntime_float16.h onnxruntime_cxx_inline.h onnxruntime_ep_c_api.h; do
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.0/include/onnxruntime/core/session/$h" -o "$h"
+          done
+          lib=$(python -c 'import onnxruntime,os;print(os.path.dirname(onnxruntime.__file__)+"/capi")')
+          ln -s "$lib"/libonnxruntime.so.1.* libonnxruntime.so.1
+          g++ -I. -std=c++17 -O2 -shared -fPIC RVCLab/Bridge.cpp -lopenblas -L. -l:libonnxruntime.so.1 -o test.so
+          HF_HUB_DISABLE_XET=1 LD_LIBRARY_PATH="$PWD:$lib" OPENBLAS_NUM_THREADS=2 python -u - <<'PY'
+          import ctypes as c,numpy as np,onnxruntime as ort
+          native=c.CDLL('./test.so').hybrid
+          ptr=lambda x:c.c_void_p(x.ctypes.data)
+          rand=np.random.default_rng(54)
+          ref=rand.normal(0,.04,400000).astype('f')
+          x=rand.normal(0,.05,80000).astype('f')
+          def run(m,u):return m.run(None,{m.get_inputs()[0].name:u[None]})[0].squeeze()
+          def unit(a):return a/(np.linalg.norm(a,axis=1,keepdims=True)+1e-7)
+          for i,name in enumerate(['layer6','small']):
+              a=x.copy();b=x.copy();y=np.zeros_like(x);z=y.copy();err=c.create_string_buffer(1024)
+              assert native(b'models',i,ptr(ref),len(ref),ptr(x),len(x),ptr(y),ptr(z),ptr(a),ptr(b),err)==0,err.value
+              assert np.isfinite([a,b]).all() and not np.array_equal(a,b)
+              opts=ort.SessionOptions()
+              opts.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+              opts.intra_op_num_threads=2
+              enc=ort.InferenceSession('models/'+name+'.onnx',opts)
+              encode=lambda u:run(enc,np.pad(u,(0,320)))
+              q=encode(x);bank=np.concatenate([encode(b) for b in np.split(ref,5)])
+              idx=np.argsort(-(unit(q)@unit(bank).T),axis=1)[:,:4]
+              dec=ort.InferenceSession('models/fixed.onnx',opts)
+              for inp,out in [(bank[idx].mean(axis=1),y),(q,z)]:
+                  expected=run(dec,inp)
+                  score=np.corrcoef(out,expected)[0,1]
+                  print('RESULT',name,len(out),score)
+                  assert len(out)==80000 and score>.99
+              del enc,dec
+          import subprocess,io,soundfile as sf,pyarrow.parquet as pq
+          def read(repo,path):
+              subprocess.run(['curl','--retry','3','-fsSL','https://huggingface.co/datasets/'+repo+'/resolve/'+path,'-o','audio.parquet'],check=True)
+              return next(pq.ParquetFile('audio.parquet').iter_batches(batch_size=20)).to_pylist()
+          def audio(r):
+              w,s=sf.read(io.BytesIO(r['audio']['bytes']),dtype='float32')
+              assert s==16000
+              return w
+          rows=read('hf-internal-testing/librispeech_asr_dummy','main/clean/validation-00000-of-00001.parquet')
+          bank=np.concatenate([audio(r) for r in rows if r['speaker_id']==rows[0]['speaker_id']])[:1440000]
+          from faster_whisper import WhisperModel
+          asr=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=3)
+          for dataset,path in [('google/fleurs','fdd74f7cdf01fc7641ab3072b6a38d364b3667f6/hi_in/test-00000-of-00001.parquet'),('Trelis/CoSHE-500','main/data/eval-00000-of-00001.parquet')]:
+              # CoSHE by Soket Labs via Trelis, CC BY-NC 4.0. Evaluation only.
+              rows=read(dataset,path)
+              for j in range(2):
+                  x=np.pad(audio(rows[j])[:80000],(0,80000))[:80000].copy()
+                  ref=bank[:400000] if j==0 else bank
+                  assert native(b'models',0,ptr(ref),len(ref),ptr(x),len(x),ptr(y),ptr(z),ptr(a),ptr(b),err)==0,err.value
+                  for name,w in zip(['src','V2','context','adaptive','rebuild'],[x,y,a,b,z]):
+                      assert w.std()>1e-6 and np.isfinite(w).all()
+                      seg,_=asr.transcribe(w/(np.max(abs(w))+1e-6),language='hi',beam_size=2,temperature=0,max_new_tokens=50)
+                      print('RESULT',dataset,j,len(ref),name,' '.join(s.text for s in seg)[:125],flush=True)
+          PY
   compile:
+    needs: verify
     runs-on: macos-26-intel
     timeout-minutes: 50
     steps:
@@ -38,19 +115,11 @@ jobs:
           cd RVCLab
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.hybrid2 CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project RVCLab.xcodeproj -scheme RVCLab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build PRODUCT_BUNDLE_IDENTIFIER=com.voiceshift.hybrid3 CODE_SIGNING_ALLOWED=NO build
           mkdir ../Payload
           cp -R build/Build/Products/Release-iphoneos/RVCLab.app ../Payload/
           cp ort/LICENSE* ../Payload/RVCLab.app/ || true
           otool -L ../Payload/RVCLab.app/RVCLab
-      - name: Verify successful native reference comparison against identical engine sources
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          test "$(gh run view 50761788873 --json conclusion --jq .conclusion)" = success
-          git fetch --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" 3d7fb14948cc317fb6908de0c74dc5871bc06b46
-          git diff --exit-code FETCH_HEAD HEAD -- RVCLab/Bridge.cpp RVCLab/Bridge.h
       - uses: actions/download-artifact@v4
         with:
           name: knn-vc-parity-models
@@ -68,11 +137,11 @@ jobs:
           test "$(stat -f %z "$app/fixed.onnx")" = 66133489
           test "$(stat -f %z "$app/layer6.onnx")" = 355087498
           test "$(stat -f %z "$app/small.onnx")" = 127165534
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.hybrid2
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.voiceshift.hybrid3
           test ! -e "$app/embedded.mobileprovision"
           test ! -d "$app/_CodeSignature"
           lipo "$app/RVCLab" -verify_arch arm64
-          file=VoiceShift-Hybrid-V2-unsigned.ipa
+          file=VoiceShift-Hybrid-V3-unsigned.ipa
           zip -qr -6 "$file" Payload
           unzip -tq "$file"
           echo "SIZE $(stat -f %z "$file")"
@@ -81,7 +150,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          file=VoiceShift-Hybrid-V2-unsigned.ipa
-          if gh release view hybrid-v2-ios-50758878119 >/dev/null 2>&1; then exit 0; fi
-          gh release create "hybrid-v2-ios-$GITHUB_RUN_ID" "$file" --target "$GITHUB_SHA" --prerelease --title "VoiceShift Hybrid V2" --notes "Unsigned offline comparison. kNN-VC by Baas et al and Microsoft WavLM. Use only with consent. Source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA SHA256 $(shasum -a 256 "$file")"
-          gh release view "hybrid-v2-ios-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
+          file=VoiceShift-Hybrid-V3-unsigned.ipa
+          gh release create "hybrid-v3-ios-$GITHUB_RUN_ID" "$file" --target "$GITHUB_SHA" --prerelease --title "VoiceShift Hybrid V3" --notes "Unsigned offline comparison. kNN-VC by Baas et al and Microsoft WavLM. Use only with consent. Source https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA SHA256 $(shasum -a 256 "$file")"
+          gh release view "hybrid-v3-ios-$GITHUB_RUN_ID" --json assets --jq '.assets[].url'
