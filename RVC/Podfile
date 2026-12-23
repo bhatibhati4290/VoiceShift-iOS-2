@@ -52,3 +52,14 @@ target 'VoiceShift' do
   pod 'onnxruntime-objc', :path => File.join(vendor,'bindings')
   pod 'ZIPFoundation', '0.9.19', :modular_headers => true
 end
+
+# ZIPFoundation also generates a separate privacy resource bundle.
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    next unless target.name == 'ZIPFoundation' || target.name.start_with?('ZIPFoundation-')
+    target.build_configurations.each do |config|
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '18.2'
+    end
+    puts "Applied iOS 18.2 to #{target.name}"
+  end
+end
