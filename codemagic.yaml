@@ -1,0 +1,38 @@
+workflows:
+  voiceshift-offline:
+    name: VoiceShift RVC V1 Offline
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Prepare iOS workspace
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/RVC"
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          pod install --repo-update
+      - name: Build unsigned device app
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/RVC"
+          xcodebuild -workspace VoiceShift.xcworkspace -scheme VoiceShift \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build 2>&1 | tee xcode.log
+      - name: Package and verify IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/RVC"
+          mkdir -p Payload
+          ditto build/Build/Products/Release-iphoneos/VoiceShift.app Payload/VoiceShift.app
+          test -x Payload/VoiceShift.app/VoiceShift
+          test -z "$(find Payload -iname '*.onnx' -o -iname '*.index' -o -iname '*.pth' -o -iname 'vectors.bin')"
+          zip -qry VoiceShift-RVC-V1.ipa Payload
+          unzip -tq VoiceShift-RVC-V1.ipa
+          shasum -a 256 VoiceShift-RVC-V1.ipa > VoiceShift-RVC-V1.sha256
+    artifacts:
+      - RVC/VoiceShift-RVC-V1.ipa
+      - RVC/VoiceShift-RVC-V1.sha256
+      - RVC/xcode.log
