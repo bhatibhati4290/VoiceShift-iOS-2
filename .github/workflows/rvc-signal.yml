@@ -1,0 +1,36 @@
+name: RVC signal checks
+on:
+  push:
+    branches: [ios/rvc-offline-v1]
+    paths: ['.github/workflows/rvc-signal.yml','RVC/App/**']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -eu
+          swiftc -frontend -parse RVC/App/*.swift
+          sed -e '/import Accelerate/d' -e '/static func mel(/,/^    }/d' RVC/App/DSP.swift > check.swift
+          cat >> check.swift <<'SWIFT'
+          struct Problem: Error { init(_ s:String) {} }
+          let silence = [Float](repeating:0,count:360)
+          var peak = silence
+          peak[100] = 1
+          let (coarse,hz) = DSP.pitch(silence + peak,2,7)
+          precondition(coarse[0] == 1 && hz[0] == 0)
+          let expected = 10.0 * pow(2.0,3997.3794084376191/1200.0) * pow(2.0,7.0/12.0)
+          precondition(abs(Double(hz[1])-expected) < 0.001)
+          let input = (0..<16000).map { Float(sin(Double($0)*Double.pi/40))*0.5 }
+          let x = try DSP.prepare(input)
+          precondition(x.count == 48000 && x.allSatisfy { $0.isFinite })
+          precondition(abs(x[24020]-0.5) < 0.001)
+          let short = try DSP.prepare(Array(input.prefix(8000)))
+          precondition(short.count == 40000)
+          print("Pitch, silence, filtering and boundary checks passed")
+          SWIFT
+          swift check.swift
