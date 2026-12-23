@@ -1,5 +1,54 @@
 platform :ios, '18.2'
+require 'json'
+require 'digest/md5'
+require 'fileutils'
+
+# Resolve both native pods locally so neither uses download.onnxruntime.ai.
+version = '1.24.3'
+vendor = File.join(__dir__, 'LocalORT', version)
+FileUtils.mkdir_p(vendor)
+Dir.chdir(vendor) do
+  run = lambda do |*args|
+    system(*args) or raise "Failed preparing ONNX Runtime: #{args.first}"
+  end
+  download = lambda do |url, file|
+    run.call('curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','3',url,'-o',file)
+  end
+  unless File.exist?('ready')
+    puts "Preparing Microsoft ONNX Runtime #{version} from NuGet and GitHub"
+    download.call("https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/#{version}/microsoft.ml.onnxruntime.#{version}.nupkg", 'ort.zip')
+    run.call('unzip','-qo','ort.zip','runtimes/ios/native/onnxruntime.xcframework.zip')
+    run.call('unzip','-qo','runtimes/ios/native/onnxruntime.xcframework.zip')
+    headers = Dir['onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers/*.h']
+    raise 'Missing arm64 ONNX Runtime headers' if headers.empty?
+    FileUtils.mkdir_p('Headers')
+    FileUtils.cp(headers,'Headers')
+    unless File.directory?('source/.git')
+      run.call('git','clone','--depth','1','--filter=blob:none','--sparse','--branch',"v#{version}",'https://github.com/microsoft/onnxruntime.git','source')
+    end
+    run.call('git','-C','source','sparse-checkout','set','objectivec')
+    FileUtils.cp_r('source/objectivec','.')
+    FileUtils.cp('source/LICENSE','.')
+    raise 'Missing Objective-C source' if Dir['objectivec/**/*.mm'].empty?
+    %w[onnxruntime-c onnxruntime-objc].each do |name|
+      shard = Digest::MD5.hexdigest(name)[0,3].chars.join('/')
+      file = "#{name}.podspec.json"
+      download.call("https://cdn.cocoapods.org/Specs/#{shard}/#{name}/#{version}/#{file}",file)
+      spec = JSON.parse(File.read(file))
+      raise "Unexpected spec #{name}" unless spec['name'] == name && spec['version'] == version
+      spec['source'] = {'git'=>'https://github.com/microsoft/onnxruntime.git','tag'=>"v#{version}"}
+      File.write(file,JSON.pretty_generate(spec))
+    end
+    FileUtils.mkdir_p('bindings')
+    FileUtils.mv('objectivec','bindings/')
+    FileUtils.mv('onnxruntime-objc.podspec.json','bindings/')
+    FileUtils.cp('LICENSE','bindings/')
+    FileUtils.touch('ready')
+  end
+end
+
 target 'VoiceShift' do
-  pod 'onnxruntime-objc', '1.22.0'
+  pod 'onnxruntime-c', :path => vendor
+  pod 'onnxruntime-objc', :path => File.join(vendor,'bindings')
   pod 'ZIPFoundation', '0.9.19', :modular_headers => true
 end
