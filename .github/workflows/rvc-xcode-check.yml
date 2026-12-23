@@ -1,0 +1,35 @@
+name: RVC Xcode compatibility
+on:
+  push:
+    branches: [ios/rvc-offline-v1]
+    paths: ['.github/workflows/rvc-xcode-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rvc-compat
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: RVC
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          which xcodegen || brew install xcodegen
+          which pod || brew install cocoapods
+          xcodegen generate
+          pod install --repo-update
+      - run: |
+          xcodebuild -quiet -workspace VoiceShift.xcworkspace -scheme VoiceShift -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/VoiceShift.app Payload/
+          test -x Payload/VoiceShift.app/VoiceShift
+          zip -qr VoiceShift-RVC-V1.ipa Payload
+          unzip -tq VoiceShift-RVC-V1.ipa
+          test -z "$(find Payload -iname '*.onnx' -o -iname '*.index' -o -iname '*.pth')"
