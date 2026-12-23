@@ -1,0 +1,38 @@
+name: RVC Offline
+on:
+  push:
+    branches: [ios/rvc-offline-v1]
+    paths: ['RVC/**', '.github/workflows/rvc-offline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rvc-offline-v1
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: RVC
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          which xcodegen || brew install xcodegen
+          which pod || brew install cocoapods
+          xcodegen generate
+          pod install --repo-update
+      - run: |
+          xcodebuild -quiet -workspace VoiceShift.xcworkspace -scheme VoiceShift -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/VoiceShift.app Payload/
+          test -x Payload/VoiceShift.app/VoiceShift
+          zip -qr VoiceShift-RVC-V1.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceShift-RVC-V1
+          path: RVC/VoiceShift-RVC-V1.ipa
+          retention-days: 3
