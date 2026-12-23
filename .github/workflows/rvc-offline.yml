@@ -5,19 +5,21 @@ on:
     paths: ['RVC/**', '.github/workflows/rvc-offline.yml']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: rvc-offline-v1
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 25
     defaults:
       run:
         working-directory: RVC
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
         with:
           persist-credentials: false
       - run: |
@@ -31,8 +33,11 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/VoiceShift.app Payload/
           test -x Payload/VoiceShift.app/VoiceShift
           zip -qr VoiceShift-RVC-V1.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VoiceShift-RVC-V1
-          path: RVC/VoiceShift-RVC-V1.ipa
-          retention-days: 3
+          unzip -tq VoiceShift-RVC-V1.ipa
+          test -z "$(find Payload -iname '*.onnx' -o -iname '*.index' -o -iname '*.pth')"
+      - name: Publish unsigned app only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file=VoiceShift-RVC-V1.ipa
+          gh release create "rvc-ios-v1-$GITHUB_RUN_ID" "$file" --target "$GITHUB_SHA" --prerelease --title "VoiceShift RVC V1 · Offline" --notes "Unsigned iPhone test build. Requires a private engine ZIP and signing. Use only voices you have permission to use. SHA256 $(shasum -a 256 "$file")"
