@@ -1,14 +1,55 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import AVFoundation
+import UIKit
+
+private enum ImportKind: String, Identifiable {
+    case engine, phrase
+    var id: String { rawValue }
+    var types: [UTType] {
+        if self == .engine { return [.zip, .archive, .data] }
+        return [.audio, .mpeg4Movie, .quickTimeMovie, .data]
+    }
+}
+
+// Request an app-local copy from Files, including external and cloud providers.
+// The delegate captures the selection kind for this presentation only.
+private struct LocalPicker: UIViewControllerRepresentable {
+    let kind: ImportKind
+    let finish: (URL?) -> Void
+
+    func makeCoordinator() -> Delegate { Delegate(finish) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: kind.types, asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
+
+    final class Delegate: NSObject, UIDocumentPickerDelegate {
+        private var callback: ((URL?) -> Void)?
+        init(_ callback: @escaping (URL?) -> Void) { self.callback = callback }
+        private func resolve(_ url: URL?) {
+            let handler = callback
+            callback = nil
+            handler?(url)
+        }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            resolve(urls.first)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { resolve(nil) }
+    }
+}
 
 @main struct VoiceShiftApp: App {
     var body: some Scene { WindowGroup { Studio().preferredColorScheme(.dark) } }
 }
 
 struct Studio: View {
-    @State private var picker = false
-    @State private var enginePicker = false
+    @State private var picker: ImportKind?
+    @State private var importError: String?
+    @State private var phraseName = ""
     @State private var installed = Pack.current != nil
     @State private var busy = false
     @State private var recording = false
@@ -29,9 +70,9 @@ struct Studio: View {
                 Section {
                     Label(installed ? "Hindi V2 · Installed" : "Choose your engine ZIP",systemImage:installed ? "checkmark.seal.fill" : "shippingbox")
                     Button(installed ? "Replace engine" : "Import engine from Files") {
-                        enginePicker = true
-                        picker = true
-                    }
+                        player?.stop()
+                        picker = .engine
+                    }.disabled(recording)
                 } header: { Text("01   Private voice") }
                 footer: { Text("Use your own Step 17 ZIP. Audio stays on this iPhone.") }
                 Section("02   Phrase · up to 15 seconds") {
@@ -40,8 +81,9 @@ struct Studio: View {
                     } label: {
                         Label(recording ? "Stop recording" : "Record a phrase",systemImage:recording ? "stop.circle.fill" : "mic.fill")
                     }.tint(recording ? .red : .mint)
-                    Button("Import audio") { enginePicker = false; picker = true }.disabled(recording)
+                    Button("Import audio") { player?.stop(); picker = .phrase }.disabled(recording)
                     if let source {
+                        Text(phraseName).font(.caption).lineLimit(2)
                         Button(String(format:"Play original · %.1f s",Double(raw.count)/16000)) { play(source) }.disabled(recording)
                     }
                 }
@@ -55,12 +97,6 @@ struct Studio: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!installed || raw.isEmpty)
                 }.disabled(recording)
-                if busy || !message.isEmpty {
-                    Section {
-                        if busy { ProgressView() }
-                        Text(message).font(.callout).textSelection(.enabled)
-                    }
-                }
                 if let output {
                     Section("04   Converted · 40 kHz") {
                         Button("Play converted") { play(output) }
@@ -70,15 +106,34 @@ struct Studio: View {
                     }.disabled(recording)
                 }
             }
-            .navigationTitle("VoiceShift")
+            .navigationTitle("VoiceShift · V1.1")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .top) {
+                if busy || !message.isEmpty {
+                    HStack {
+                        if busy { ProgressView() }
+                        Text(message).font(.callout).textSelection(.enabled)
+                        Spacer()
+                    }.padding(12).background(.thinMaterial)
+                }
+            }
             .disabled(busy)
             .tint(.mint)
             .onChange(of:strong) { invalidate() }
             .onChange(of:shift) { invalidate() }
-            .fileImporter(isPresented:$picker,allowedContentTypes:enginePicker ? [.zip] : [.audio]) { result in
-                do { load(try result.get(),engine:enginePicker) }
-                catch { message = error.localizedDescription }
+            .sheet(item: $picker) { kind in
+                LocalPicker(kind: kind) { url in
+                    picker = nil
+                    guard let url else { message = "Selection cancelled."; return }
+                    load(url,engine: kind == .engine, imported: true)
+                }
             }
+            .alert("Import failed", isPresented: Binding(
+                get: { importError != nil },
+                set: { if !$0 { importError = nil } }
+            )) {
+                Button("OK") { importError = nil }
+            } message: { Text(importError ?? "") }
         }
     }
     func invalidate() {
@@ -86,23 +141,43 @@ struct Studio: View {
         output = nil
         stats = ""
     }
-    func load(_ url:URL,engine:Bool) {
+    func load(_ url:URL,engine:Bool, imported:Bool = false) {
         invalidate()
         busy = true
-        message = engine ? "Checking and installing the engine…" : "Preparing audio…"
+        let filename = url.lastPathComponent
+        message = (engine ? "Verifying engine · " : "Reading audio · ") + filename
         Task { @MainActor in
             defer { busy = false }
             do {
                 let pair = try await Task.detached(priority:.userInitiated) { () -> ([Float],URL)? in
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    // Remove only the temporary picker copy inside our own tmp folder.
+                    defer {
+                        let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+                        if imported && url.resolvingSymlinksInPath().path.hasPrefix(tmp) {
+                            try? FileManager.default.removeItem(at:url)
+                        }
+                    }
+                    guard FileManager.default.isReadableFile(atPath:url.path) else {
+                        throw Problem("Files could not supply a readable copy. Download the file to On My iPhone and try again.")
+                    }
+                    if engine && url.pathExtension.lowercased() != "zip" {
+                        throw Problem("Select the compressed Step 17 engine ZIP.")
+                    }
+                    if !engine && url.pathExtension.lowercased() == "zip" {
+                        throw Problem("Use Import engine for ZIP files. Choose a WAV or M4A for your phrase.")
+                    }
                     if engine { try Pack.install(url); return nil }
                     let samples = try Sound.read(url)
                     return (samples,try Sound.write(samples,rate:16000,name:"Source"))
                 }.value
-                if let pair { raw = pair.0; source = pair.1; message = "Phrase ready." }
+                if let pair { raw = pair.0; source = pair.1; phraseName = filename; message = "Phrase ready · " + filename }
                 else { installed = true; message = "Engine verified and installed." }
-            } catch { message = error.localizedDescription }
+            } catch {
+                let e = error as NSError
+                let detail = filename + "\n" + e.localizedDescription + "\n" + e.domain + " (" + String(e.code) + ")"
+                message = "Import failed · " + detail
+                importError = detail
+            }
         }
     }
     func play(_ url:URL) {
