@@ -9,7 +9,7 @@ targets:
     sources: [App]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.rvc1
+        PRODUCT_BUNDLE_IDENTIFIER: com.voiceshift.hybrid4c
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Record a short phrase for private on-device conversion."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
