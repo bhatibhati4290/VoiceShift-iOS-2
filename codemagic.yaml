@@ -1,6 +1,6 @@
 workflows:
   voiceshift-offline:
-    name: VoiceShift RVC V1 Offline
+    name: VoiceShift Hybrid 4C
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
@@ -29,10 +29,10 @@ workflows:
           ditto build/Build/Products/Release-iphoneos/VoiceShift.app Payload/VoiceShift.app
           test -x Payload/VoiceShift.app/VoiceShift
           test -z "$(find Payload -iname '*.onnx' -o -iname '*.index' -o -iname '*.pth' -o -iname 'vectors.bin')"
-          zip -qry VoiceShift-RVC-V1.ipa Payload
-          unzip -tq VoiceShift-RVC-V1.ipa
-          shasum -a 256 VoiceShift-RVC-V1.ipa > VoiceShift-RVC-V1.sha256
+          zip -qry VoiceShift-Hybrid-4C.ipa Payload
+          unzip -tq VoiceShift-Hybrid-4C.ipa
+          shasum -a 256 VoiceShift-Hybrid-4C.ipa > VoiceShift-Hybrid-4C.sha256
     artifacts:
-      - RVC/VoiceShift-RVC-V1.ipa
-      - RVC/VoiceShift-RVC-V1.sha256
+      - RVC/VoiceShift-Hybrid-4C.ipa
+      - RVC/VoiceShift-Hybrid-4C.sha256
       - RVC/xcode.log
