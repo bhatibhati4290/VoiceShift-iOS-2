@@ -106,7 +106,7 @@ struct Studio: View {
                     }.disabled(recording)
                 }
             }
-            .navigationTitle("VoiceShift · V1.1")
+            .navigationTitle("VoiceShift · V1.2")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .top) {
                 if busy || !message.isEmpty {
@@ -167,8 +167,17 @@ struct Studio: View {
                         throw Problem("Use Import engine for ZIP files. Choose a WAV or M4A for your phrase.")
                     }
                     if engine { try Pack.install(url); return nil }
-                    let samples = try Sound.read(url)
-                    return (samples,try Sound.write(samples,rate:16000,name:"Source"))
+                    let samples: [Float]
+                    do {
+                        samples = try await readPhrase(url)
+                    } catch {
+                        throw Problem("Audio decoding failed · " + error.localizedDescription)
+                    }
+                    do {
+                        return (samples,try Sound.write(samples,rate:16000,name:"Source"))
+                    } catch {
+                        throw Problem("Saving preview failed · " + error.localizedDescription)
+                    }
                 }.value
                 if let pair { raw = pair.0; source = pair.1; phraseName = filename; message = "Phrase ready · " + filename }
                 else { installed = true; message = "Engine verified and installed." }
@@ -238,5 +247,59 @@ struct Studio: View {
                 message = "Conversion complete. Scroll down to listen."
             } catch { message = error.localizedDescription }
         }
+    }
+}
+
+// Retry from the beginning with a packet reader if AVAudioFile throws at EOF.
+private func readPhrase(_ url: URL) async throws -> [Float] {
+    do { return try Sound.read(url) }
+    catch let e as NSError where e.domain == NSOSStatusErrorDomain && e.code == -39 {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        guard let track = tracks.first else { throw Problem("No audio track found.") }
+        let reader = try AVAssetReader(asset: asset)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000.0,
+            AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        guard reader.canAdd(output) else { throw Problem("Unsupported audio track.") }
+        reader.add(output)
+        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(value: 15, timescale: 1))
+        guard reader.startReading() else {
+            if let error = reader.error { throw error }
+            throw Problem("Could not start audio decoding.")
+        }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var samples = [Float]()
+        let limit = 240000
+        samples.reserveCapacity(limit)
+        while samples.count < limit, let packet = output.copyNextSampleBuffer() {
+            let count = min(CMSampleBufferGetNumSamples(packet), limit - samples.count)
+            if count == 0 { continue }
+            guard let data = CMSampleBufferGetDataBuffer(packet) else {
+                throw Problem("Missing decoded audio data.")
+            }
+            var block = [Float](repeating: 0, count: count)
+            let status = block.withUnsafeMutableBytes { bytes in
+                CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: bytes.count,
+                                           destination: bytes.baseAddress!)
+            }
+            guard status == 0, block.allSatisfy({ $0.isFinite }) else {
+                throw Problem("Invalid decoded audio data.")
+            }
+            samples.append(contentsOf: block)
+        }
+        if let error = reader.error { throw error }
+        guard samples.count == limit || reader.status == .completed else {
+            throw Problem("Audio ended unexpectedly. Download the full file and retry.")
+        }
+        guard samples.count >= 8000 else { throw Problem("Record at least half a second of speech.") }
+        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+        guard peak > 0.00001 else { throw Problem("No sound detected") }
+        let gain = min(20, 0.707946 / peak)
+        return samples.map { $0 * gain }
     }
 }
