@@ -1,5 +1,5 @@
 platform :ios, '18.2'
 target 'VoiceShift' do
   pod 'onnxruntime-objc', '1.22.0'
-  pod 'ZIPFoundation', '0.9.19'
+  pod 'ZIPFoundation', '0.9.19', :modular_headers => true
 end
